@@ -15,6 +15,7 @@ spec:
   - dir_mode=0777
   - file_mode=0777
   - vers=3.0
+  - nodfs
   - uid=1000
   - gid=997
   csi:

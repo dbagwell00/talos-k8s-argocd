@@ -12,6 +12,7 @@ spec:
   - dir_mode=0777
   - file_mode=0777
   - vers=3.0
+  - nodfs
   - uid=0
   - gid=0
   csi:
@@ -56,6 +57,7 @@ spec:
   - dir_mode=0555
   - file_mode=0444
   - vers=3.0
+  - nodfs
   - uid=0
   - gid=0
   csi:
