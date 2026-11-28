@@ -14,6 +14,10 @@
 #   csi_mount_healthy{node,uid,volume,fstype}  1 = readable, 0 = error or hung
 #   csi_mount_hung{node,uid,volume,fstype}     1 = the read did not return
 #   csi_mount_probe_last_run_seconds{node}     unix time of the last round
+#   csi_dstate_task_seconds{node,uid,pid,tid,comm,wchan}
+#                                              seconds a thread has been stuck in
+#                                              D state (any thread on the node;
+#                                              uid = owning pod, "" = host)
 #
 # `uid` joins to kube_pod_info{uid}, `volume` (the PV name) to
 # kube_persistentvolume_claim_ref{persistentvolume}.
@@ -26,7 +30,7 @@ data:
   probe.sh: |
     #!/bin/sh
     # busybox sh. Runs forever; busybox httpd serves /www/metrics.
-    mkdir -p /www /tmp/inflight /tmp/rc
+    mkdir -p /www /tmp/inflight /tmp/rc /tmp/dstate
     httpd -p 9809 -h /www
     while true; do
       out=/www/.metrics.$$
@@ -71,6 +75,45 @@ data:
         echo "csi_mount_healthy{$lbl} $ok" >> "$out"
         echo "csi_mount_hung{$lbl} $hung" >> "$out"
       done
+      # ---- threads stuck in uninterruptible sleep (D state) ----
+      # A mount can stay listable while one thread waits forever on it: on
+      # 2026-11-28 qBittorrent's torrent thread sat in D on a CIFS page whose
+      # write never finished (SMB connection cut by a UDM reboot). The mount
+      # still answered `ls`, so csi_mount_healthy stayed 1 for a day while the
+      # pod did nothing and could not be killed. So also list every thread in D,
+      # how long it has been there continuously, the kernel function it waits
+      # in (wchan), and the pod it belongs to (uid from its cgroup; "" = host).
+      # Brief D states are normal I/O: alert on age, not presence.
+      now=$(date +%s)
+      : > /tmp/dstate.seen
+      {
+        echo "# HELP csi_dstate_task_seconds Seconds a thread has been continuously in uninterruptible sleep (D)."
+        echo "# TYPE csi_dstate_task_seconds gauge"
+      } >> "$out"
+      # stat: the state is the first field after the last ")" (comm can hold
+      # spaces and parentheses). Reading stat/wchan/cgroup of a D thread does
+      # not block on its I/O.
+      timeout 20 awk 'FNR == 1 { s = $0; sub(/.*\) /, "", s); if (substr(s, 1, 1) == "D") print FILENAME }' \
+        /host/proc/[0-9]*/task/[0-9]*/stat 2>/dev/null |
+      while read -r st; do
+        p=${st#/host/proc/}; pid=${p%%/*}
+        tid=${st%/stat}; tid=${tid##*/}
+        echo "$tid" >> /tmp/dstate.seen
+        first=
+        [ -f "/tmp/dstate/$tid" ] && read -r first < "/tmp/dstate/$tid"
+        [ -n "$first" ] || { first=$now; echo "$now" > "/tmp/dstate/$tid"; }
+        s=$(cat "$st" 2>/dev/null); comm=${s#*(}; comm=${comm%)*}
+        comm=$(printf '%s' "$comm" | tr -c 'A-Za-z0-9_.:/-' '_')
+        wchan=$(cat "/host/proc/$pid/task/$tid/wchan" 2>/dev/null)
+        case "$wchan" in ''|0) wchan=unknown ;; esac
+        uid=$(grep -oE 'pod[0-9a-f]{8}[-_][0-9a-f]{4}[-_][0-9a-f]{4}[-_][0-9a-f]{4}[-_][0-9a-f]{12}' \
+              "/host/proc/$pid/cgroup" 2>/dev/null | head -1 | sed 's/^pod//; s/_/-/g')
+        echo "csi_dstate_task_seconds{node=\"$NODE_NAME\",uid=\"$uid\",pid=\"$pid\",tid=\"$tid\",comm=\"$comm\",wchan=\"$wchan\"} $((now - first))" >> "$out"
+      done
+      for f in /tmp/dstate/*; do                   # forget threads no longer in D
+        [ -e "$f" ] || continue
+        grep -qx "${f##*/}" /tmp/dstate.seen || rm -f "$f"
+      done
       {
         echo "# HELP csi_mount_probe_last_run_seconds Unix time the probe last finished a round."
         echo "# TYPE csi_mount_probe_last_run_seconds gauge"
@@ -97,7 +140,7 @@ spec:
         app: csi-mount-probe
       annotations:
         # The script is read once at start: bump this when probe.sh changes.
-        csi-mount-probe/script-rev: "2"
+        csi-mount-probe/script-rev: "3"
     spec:
       tolerations:
       - operator: Exists
@@ -116,13 +159,15 @@ spec:
           containerPort: 9809
         # root to read other pods' volume dirs under /var/lib/kubelet; no
         # privileged mode, no writes to the host (both hostPaths are read-only).
+        # SYS_PTRACE only so /proc/<pid>/task/<tid>/wchan of other processes
+        # reads the real symbol instead of "0"; nothing is traced.
         securityContext:
           runAsUser: 0
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
           capabilities:
             drop: ["ALL"]
-            add: ["DAC_READ_SEARCH", "DAC_OVERRIDE"]
+            add: ["DAC_READ_SEARCH", "DAC_OVERRIDE", "SYS_PTRACE"]
         # No CPU limit: average use is ~1-7m, but each round forks a burst of
         # processes that tripped CFS throttling (CPUThrottlingHigh) at 100m.
         resources:
