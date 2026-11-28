@@ -206,6 +206,12 @@ spec:
         # rework 0/6 (v1, both agents) and 0/5 (v3, BW). Code stays in the image for a later flip.
         - name: ST_POLICY_PARK_ON_NO_ROUTE
           value: "off"
+        # 2026-11-28: parked probes read only when a decision waits (whater's system_controller), post-gate
+        # only. Live 11-22..28: probe reads were 76-91 % of calls, ~98 % fed no trade. Sim smoke: trade share
+        # of calls 7.6 % -> 60.7 %, credits 2.5x. 2x2 A/B lands 11-29 midday PST, before the gates: flip off
+        # then if it loses.
+        - name: ST_POLICY_DEMAND_READS
+          value: "on"
         # 2026-11-19: everything built switched on (user); st_brake (#489) guards the freeze failure.
         - name: ST_POLICY_MARKET_BRAKE
           value: "on"
