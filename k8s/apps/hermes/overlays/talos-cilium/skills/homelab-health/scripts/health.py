@@ -53,6 +53,7 @@ HINT = {
     "jf_vpn": "on prox01: `pct exec 109 -- nordvpn status`; the watchdog (`journalctl -t nordvpn-watchdog`) should reconnect within 10 min; by hand: `nordvpn disconnect && nordvpn connect`",
     "jf_meta": "metadata lookups need the VPN; after fixing it, run 'Search for missing metadata' on the Movies and Shows libraries",
     "csi_mount": "the pod can look Ready while its volume is dead. CephFS: `talosctl dmesg` on that node for `blocklisted` (recover_session=clean should reconnect within seconds; if not, cordon the node and delete the pod so the volume is re-staged elsewhere). SMB (cifs) 'Host is down': check each Proxmox host's CTDB IPs vs the :445 listener",
+    "dstate": "usually a CIFS/CephFS write that will never finish (often after a UDM reboot cut SMB). `talosctl -n <node> dmesg | grep -i cifs`. Nothing frees it short of a node reset: forfeit etcd leadership if it's the leader, then `qm reset <vmid>` on the Proxmox host (a graceful `talosctl reboot` aborts on the unkillable pod). Check the pod's SMB volume mounts after (PVs need `nodfs`)",
     "aer": "correctable PCIe errors; on prox01 it's the NVMe at c6:00.0: reseat it / fit its heatsink at the next maintenance window",
 }
 # blackbox `service` label -> (severity when down, what it means)
@@ -439,6 +440,24 @@ def evaluate():
             F.append(f"CSI volume probe: {len(ages)} nodes reporting")
     except Exception as e:
         bad("csi_probe", "WARN", f"CSI volume probe metrics unavailable ({e})")
+
+    # ---- Threads stuck in D state (same probe) ----------------------------------------
+    # 2026-11-28: qBittorrent's torrent thread waited a day on a CIFS write the UDM
+    # reboot had cut. The mount still listed fine, so csi_mount_bad stayed quiet,
+    # and the pod looked Ready while doing nothing.
+    try:
+        for m, v in prom("dstate_pod"):
+            bad(f"dstate:{where(m)}/{m.get('pod')}", "CRIT",
+                f"{where(m)} pod {m.get('pod')} on {m.get('node')}: thread {m.get('comm')} stuck in the kernel "
+                f"(D state, waiting in {m.get('wchan')}) for {v / 60:.0f} min; the pod can't do its work "
+                "and can't be killed", "dstate")
+        for m, v in prom("dstate_host"):
+            bad(f"dstate:{m.get('cluster', 'talos-cilium')}/{m.get('node')}/{m.get('comm')}", "WARN",
+                f"{m.get('cluster', 'talos-cilium')}/{m.get('node')}: {m.get('comm')} "
+                f"{'(pod ' + m['uid'][:8] + ', no longer in the API) ' if m.get('uid') else ''}"
+                f"stuck in D state (waiting in {m.get('wchan')}) for {v / 60:.0f} min", "dstate")
+    except Exception as e:
+        bad("dstate_probe", "WARN", f"D-state metrics unavailable ({e})")
 
     # ---- Backups, secrets, GitOps ----------------------------------------------------
     try:
