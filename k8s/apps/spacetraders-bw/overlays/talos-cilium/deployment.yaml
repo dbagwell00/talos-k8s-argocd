@@ -255,6 +255,11 @@ spec:
         # then if it loses.
         - name: ST_POLICY_DEMAND_READS
           value: "on"
+        # 2026-11-28 (user): live trial of whater's minist gate game on BLOODWATTLE only, from the 11-29 reset
+        # (spacetraders-erlang#534; pre-gate only, inert post-gate). GOBBLICIDE keeps our play: a live side-by-side.
+        # Sim home-mode A/B failed its bar (XJ56 -0.6 h, SJ92 +0.25 h, BH48 +2.6 h); this is the live check.
+        - name: ST_POLICY_MINIST_GATE
+          value: "on"
         # 2026-11-19: everything built switched on (user); st_brake (#489) guards the freeze failure.
         - name: ST_POLICY_MARKET_BRAKE
           value: "on"
