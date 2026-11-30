@@ -212,6 +212,12 @@ spec:
         # then if it loses.
         - name: ST_POLICY_DEMAND_READS
           value: "on"
+        # gate_no_scarce (PR #540, 2026-11-30): no paced FAB_MATS lot from a SCARCE
+        # source -- minist's rule for our own pacing. Live 11-29 h10-22: BW bought
+        # 18/18 lots at LIMITED (price held ~2,100); GOB 15/24 at SCARCE and walked
+        # its source 1,812 -> 4,863. Inert under minist_gate (minist has its own).
+        - name: ST_POLICY_GATE_NO_SCARCE
+          value: "on"
         # 2026-11-19: everything built switched on (user); st_brake (#489) guards the freeze failure.
         - name: ST_POLICY_MARKET_BRAKE
           value: "on"
