@@ -37,7 +37,9 @@ clustermesh:
     enabled: true
     clusters:
     - name: talos-cilium
-      port: 32380
+      # talos-cilium's clustermesh-apiserver NodePort; must not equal mesh's own
+      # (32379) or mesh's datapath redirects the dial to itself. See values.yaml.
+      port: 30079
       ips:
       - 192.168.3.20
 cni:
@@ -76,3 +78,9 @@ securityContext:
     - NET_ADMIN
     - SYS_ADMIN
     - SYS_RESOURCE
+
+# See values.yaml: certgen issues/renews hubble-server-certs from cilium-ca.
+hubble:
+  tls:
+    auto:
+      method: cronJob

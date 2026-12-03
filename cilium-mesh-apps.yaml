@@ -28,15 +28,11 @@ spec:
     targetRevision: main
   - chart: cilium
     repoURL: https://helm.cilium.io
-    targetRevision: 1.17.2
+    targetRevision: 1.18.17
     helm:
       valueFiles:
       - $values/k8s/infrastructure/cilium/values-mesh.yaml
   ignoreDifferences:
-  - kind: ConfigMap
-    name: cilium-config
-    namespace: kube-system
-    jsonPointers: ["/data"]
   # --- trust material: hand-made, irreplaceable from Git, NEVER overwrite ---
   - kind: Secret
     name: cilium-ca
