@@ -20,6 +20,11 @@ clustermesh:
   useAPIServer: true
   apiserver:
     replicas: 1
+    tls:
+      # Cilium 1.19 changes the default to `migration` (per-cluster etcd users).
+      # Our Cluster Mesh certs are hand-made (shared CN=remote) and ignored by
+      # ArgoCD, so keep the 1.17/1.18 behaviour explicitly.
+      authMode: legacy
     service:
       type: NodePort
       # MUST differ from talos-mesh's clustermesh-apiserver NodePort (32379).
@@ -46,8 +51,6 @@ clustermesh:
 cni:
   exclusive: false
 egressGateway:
-  enabled: true
-externalIPs:
   enabled: true
 hubble:
   enabled: true
