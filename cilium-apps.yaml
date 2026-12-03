@@ -20,7 +20,7 @@ spec:
     targetRevision: main
   - chart: cilium
     repoURL: https://helm.cilium.io
-    targetRevision: 1.19.11
+    targetRevision: 1.20.5
     helm:
       valueFiles:
       - $values/k8s/infrastructure/cilium/values.yaml
