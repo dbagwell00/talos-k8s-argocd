@@ -4,6 +4,12 @@ cluster:
       name: none
   proxy:
     disabled: true
+  # CoreDNS is owned by ArgoCD (k8s/infrastructure/coredns, custom hosts block for
+  # smb.local and the *.dlb.im gateways). Without this, `talosctl upgrade-k8s`
+  # re-applies Talos's default Corefile and drops the hosts block (caught in a
+  # dry run on 2026-12-03). Disabling only stops Talos managing it; nothing is deleted.
+  coreDNS:
+    disabled: true
   # Every node is a control plane, so without this Talos taints all of them
   # node-role.kubernetes.io/control-plane:NoSchedule and nothing without a
   # toleration can schedule anywhere. Running pods survive the taint, which

@@ -10,7 +10,7 @@ need to interleave the two:
 | # | Step | Reboots? | Status |
 |---|---|---|---|
 | 1 | Talos → **1.10.9** on all 7 nodes | yes, one node at a time | ✅ all 7 nodes done 2026-12-03 (~2 min/node, ~1 h total incl. checks) |
-| 2 | k8s 1.33.0 → **1.33.13** patch, both clusters ([below](#step-2-kubernetes-13313-patch)) | no | |
+| 2 | k8s 1.33.0 → **1.33.13** patch, both clusters ([below](#step-2-kubernetes-13313-patch)) | no | ✅ both clusters 2026-12-03 |
 | 3 | Talos → **1.12.12** on all 7 nodes | yes | |
 | 4 | Talos → **1.14.7** on all 7 nodes | yes | |
 | 5 | Cilium 1.17.2 → whatever k8s 1.37 needs ([below](#steps-5-6-cilium-then-kubernetes-minors)) | no (rolling DaemonSet) | not yet planned |
@@ -266,6 +266,16 @@ Once **all seven nodes** run Talos 1.10.9. `upgrade-k8s` doesn't reboot anything
 kube-apiserver, kube-controller-manager and kube-scheduler one node at a time, then restarts
 each kubelet, and it updates the `v1.33.0` image tags in the machine configs itself. kube-proxy
 is disabled in our configs, so it gets skipped.
+
+> ⚠️ **`upgrade-k8s` also re-applies Talos's bootstrap manifests, CoreDNS included.** On
+> talos-cilium, ArgoCD owns CoreDNS (`k8s/infrastructure/coredns`, with a `hosts` block for
+> `smb.local` and `vault`/`registry`/`bw.dlb.im`). The 2026-12-03 dry run showed Talos replacing
+> that Corefile with its default, which would have broken SMB mounts and the Vault-backed secret stores. The fix,
+> now in `talos/patches/patch.yaml` and live on all cilium nodes, is `cluster.coreDNS.disabled: true`:
+> Talos stops managing CoreDNS, and nothing is deleted. After it, the dry run listed no manifest changes.
+> **Always read the "processing manifest … dry run, change skipped" entries before the real run.**
+> talos-mesh has no ArgoCD CoreDNS app, so there Talos's update (CoreDNS 1.11.3 → 1.12.1 + cache/ttl
+> defaults) was let through on purpose.
 
 ```sh
 T=~/bin/talosctl-1.10.9
