@@ -1,13 +1,31 @@
-# Talos upgrade runbook: 1.8.3 → 1.14.7 (both clusters)
+# Talos + Kubernetes upgrade runbook: Talos 1.8.3 → 1.14.7, k8s 1.33.0 → 1.37 (both clusters)
 
 Written 2026-12-03 from the live clusters and the Talos source at each release tag.
-Kubernetes stays at **v1.33.0** the whole way; upgrading Kubernetes is a separate,
-later step ([below](#after-kubernetes-and-cilium)).
+
+## Overall order: Talos first, then Kubernetes
+
+Change one kind of thing at a time. Talos 1.14 still accepts Kubernetes 1.33, so there's no
+need to interleave the two:
+
+| # | Step | Reboots? | Status |
+|---|---|---|---|
+| 1 | Talos → **1.10.9** on all 7 nodes | yes, one node at a time | cilium-4 done 2026-12-03 |
+| 2 | k8s 1.33.0 → **1.33.13** patch, both clusters ([below](#step-2-kubernetes-13313-patch)) | no | |
+| 3 | Talos → **1.12.12** on all 7 nodes | yes | |
+| 4 | Talos → **1.14.7** on all 7 nodes | yes | |
+| 5 | Cilium 1.17.2 → whatever k8s 1.37 needs ([below](#steps-5-6-cilium-then-kubernetes-minors)) | no (rolling DaemonSet) | not yet planned |
+| 6 | k8s 1.34 → 1.35 → 1.36 → 1.37, one minor at a time | no | not yet planned |
+
+Step 2 is the security win: 1.33.0 is the original April 2025 release, and 1.33.13
+(2026-06-12) was the last patch before 1.33 reached end-of-life. It needs nothing but Talos
+≥ 1.10 underneath, so do it as soon as step 1 is finished.
 
 ## Why
 
 - Both clusters run Talos **1.8.3** with Kubernetes **1.33.0**. Talos 1.8 was never
   validated with 1.33, so this pairing is unsupported today.
+- Kubernetes 1.33.0 has none of the 13 patch releases, and 1.33 is end-of-life (last patch
+  2026-06-12). 1.34 stopped getting patches around 2026-10; 1.35–1.37 are supported.
 - Kernel 6.6.60 has the `memory.stat` bug that turns `kubectl top node` into `<unknown>`.
 - Post-quantum TLS: Talos 1.8 is built with Go 1.22, so apid (:50000) only does classical
   key exchange. Talos 1.10+ is built with Go 1.24+, which adds hybrid ML-KEM.
@@ -82,8 +100,17 @@ evening, cilium first and mesh after it.
    For each hop, run the upgrade with the **target** version's client. If the 1.14.7 client
    refuses to talk to a 1.12 node (because of the `LifecycleService` change), run that hop
    with `talosctl-1.12.12` and switch clients afterward.
-2. **Silence Alertmanager** on talos-cilium for the maintenance window (both clusters email
-   through it), or expect NodeNotReady / etcd / Vault-sealed mail.
+2. **Silence Alertmanager** on talos-cilium for each node (both clusters email through it),
+   or expect NodeNotReady / etcd / Vault-sealed mail. Expire the silences once the node passes its gates:
+   ```sh
+   AM(){ kubectl -n monitoring exec alertmanager-prom-alertmanager-0 -c alertmanager -- \
+         amtool --alertmanager.url=http://localhost:9093 "$@"; }
+   for m in 'node=<name>' 'instance=~<ip>.*' 'instance=<name>'; do
+     AM silence add "$m" --duration=90m --author=<you> --comment="Talos upgrade <name>"; done
+   AM silence add alertname=~'etcd.*|KubeNodeNotReady|KubeNodeUnreachable|TargetDown|KubeDaemonSet.*|KubePodNotReady|KubeDeploymentReplicasMismatch' \
+     --duration=90m --author=<you> --comment="Talos upgrade <name> (cluster-wide side effects)"
+   AM silence expire <id> ...        # when done
+   ```
 3. **Pre-flight check of both clusters.** It must be clean before starting:
    ```sh
    talosctl --context talos-cilium -n 192.168.3.20 health
@@ -125,6 +152,46 @@ kubectl get node <name>                                       # Ready, uncordone
 kubectl -n kube-system get pod -o wide --field-selector spec.nodeName=<name> | grep -E 'cilium|csi'
 ```
 `talosctl health` against the whole cluster is the final check for the node.
+`kube-proxy ... SKIP` in its output is expected (Cilium replaces kube-proxy).
+
+**Storage test: first node of each hop that changes the kernel (1.10: 6.12, 1.12: 6.18).**
+A drained node runs only DaemonSets, so nothing proves that krbd/CephFS work on the new kernel
+until something mounts a volume. Pin a throwaway pod there:
+```sh
+kubectl create ns talos-upgrade-test
+kubectl -n talos-upgrade-test apply -f - <<'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: rbd}
+spec: {accessModes: [ReadWriteOnce], storageClassName: ceph-rbd, resources: {requests: {storage: 1Gi}}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: cephfs}
+spec: {accessModes: [ReadWriteMany], storageClassName: ceph-cephfs, resources: {requests: {storage: 1Gi}}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: t}
+spec:
+  nodeName: <name>
+  restartPolicy: Never
+  containers:
+  - name: t
+    image: busybox:1.38.0
+    command: [sh, -c, 'for d in /rbd /fs; do dd if=/dev/urandom of=$d/f bs=1M count=64 conv=fsync && md5sum $d/f || exit 1; done']
+    volumeMounts: [{name: rbd, mountPath: /rbd}, {name: fs, mountPath: /fs}]
+  volumes:
+  - {name: rbd, persistentVolumeClaim: {claimName: rbd}}
+  - {name: fs, persistentVolumeClaim: {claimName: cephfs}}
+EOF
+kubectl -n talos-upgrade-test wait --for=jsonpath='{.status.phase}'=Succeeded pod/t --timeout=180s
+kubectl -n talos-upgrade-test logs t           # two md5 lines = both wrote and fsynced
+kubectl delete ns talos-upgrade-test           # PVs are Delete-policy, so they go too
+```
+The pod runs as root on purpose: CephFS CSI volume roots are `root:root 755`, and the driver
+ignores `fsGroup`, so a non-root test fails with `Permission denied`, which is a false alarm.
+The PodSecurity "restricted" warning it prints is expected.
 
 **If the node doesn't come back healthy:** `talosctl -n <ip> rollback` boots the previous
 partition (A/B). It works until the next upgrade of that node overwrites the other side. A
@@ -188,10 +255,41 @@ $T --context <ctx> -n <ip> patch mc --mode=no-reboot -p \
 Do this for all seven nodes, then make the same edit in the local, gitignored
 `talos/_out/controlplane.yaml`.
 
-## After: Kubernetes and Cilium
+## Step 2: Kubernetes 1.33.13 patch
 
-- Kubernetes 1.33.0 → latest 1.33.x patch: `talosctl upgrade-k8s --to 1.33.x`, one cluster at a time.
-- Kubernetes 1.34+ needs a newer Cilium first (1.17.2 predates 1.34). That's a separate plan.
+Once **all seven nodes** run Talos 1.10.9. `upgrade-k8s` doesn't reboot anything: it rolls
+kube-apiserver, kube-controller-manager and kube-scheduler one node at a time, then restarts
+each kubelet, and it updates the `v1.33.0` image tags in the machine configs itself. kube-proxy
+is disabled in our configs, so it gets skipped.
+
+```sh
+T=~/bin/talosctl-1.10.9
+$T --context talos-cilium -n 192.168.3.20 upgrade-k8s --to 1.33.13 --dry-run   # read the plan
+$T --context talos-cilium -n 192.168.3.20 upgrade-k8s --to 1.33.13
+kubectl get nodes                                       # all v1.33.13, Ready
+# then mesh, same thing
+$T --context talos-mesh   -n 192.168.5.20 upgrade-k8s --to 1.33.13 --dry-run
+$T --context talos-mesh   -n 192.168.5.20 upgrade-k8s --to 1.33.13
+```
+Watch: the apiserver blips per node (ArgoCD and controllers reconnect on their own). Vault
+is unaffected: no pod restarts, so it doesn't re-seal. Update the local kubelet/apiserver image tags in
+`talos/_out/controlplane.yaml` afterwards.
+
+## Steps 5-6: Cilium, then Kubernetes minors
+
+**Not planned in detail yet.** Write this section before starting step 5. Known constraints:
+- Kubernetes control planes can't skip minors: 1.33 → 1.34 → 1.35 → 1.36 → 1.37, each one an
+  `upgrade-k8s --to 1.3X.<latest>`.
+- Cilium 1.17.2 (March 2025) was released before Kubernetes 1.33, so it needs upgrading before
+  the first minor jump. Check Cilium's per-release Kubernetes compatibility matrix and its
+  one-minor-at-a-time upgrade rule to find the Cilium sequence. It's GitOps-managed through
+  `k8s/infrastructure/cilium/values.yaml` on both clusters (clustermesh, so keep them in step).
+- Before each minor: scan both clusters for removed APIs (pluto or kubent), and check the
+  versions of ArgoCD, CNPG, ceph-csi, cert-manager, external-secrets, Velero, multus and the
+  kube-prometheus-stack charts against the target Kubernetes version.
+
+## Cleanup, after step 4
+
 - Optional on 1.14: add a `FilesystemTrimConfig` document (weekly trim). It only reclaims
   local-lvm thin space if the VM disks have `discard=on` in Proxmox.
 - Delete the extra talosctl binaries, keeping 1.14.7 as `talosctl`, and update the client-version
