@@ -33,10 +33,6 @@ spec:
       valueFiles:
       - $values/k8s/infrastructure/cilium/values-mesh.yaml
   ignoreDifferences:
-  - kind: ConfigMap
-    name: cilium-config
-    namespace: kube-system
-    jsonPointers: ["/data"]
   # --- trust material: hand-made, irreplaceable from Git, NEVER overwrite ---
   - kind: Secret
     name: cilium-ca

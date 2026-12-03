@@ -76,3 +76,9 @@ securityContext:
     - NET_ADMIN
     - SYS_ADMIN
     - SYS_RESOURCE
+
+# See values.yaml: certgen issues/renews hubble-server-certs from cilium-ca.
+hubble:
+  tls:
+    auto:
+      method: cronJob
