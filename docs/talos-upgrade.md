@@ -9,7 +9,7 @@ need to interleave the two:
 
 | # | Step | Reboots? | Status |
 |---|---|---|---|
-| 1 | Talos → **1.10.9** on all 7 nodes | yes, one node at a time | talos-cilium all 4 done 2026-12-03 (~2 min/node); mesh pending |
+| 1 | Talos → **1.10.9** on all 7 nodes | yes, one node at a time | ✅ all 7 nodes done 2026-12-03 (~2 min/node, ~1 h total incl. checks) |
 | 2 | k8s 1.33.0 → **1.33.13** patch, both clusters ([below](#step-2-kubernetes-13313-patch)) | no | |
 | 3 | Talos → **1.12.12** on all 7 nodes | yes | |
 | 4 | Talos → **1.14.7** on all 7 nodes | yes | |
@@ -239,7 +239,7 @@ returns. That's expected; check that Pending clears after each node rejoins.
 |---|---|
 | mesh-3 `.5.24` | Hosts vault-1. |
 | mesh-1 `.5.20` | Hosts vault-0 and the Bitwarden kopia jobs. |
-| mesh-2 `.5.22` | Last, because **all of Bitwarden** lives here today; expect a short Bitwarden outage while it reschedules (mssql-0 moves its RBD PVC). |
+| mesh-2 `.5.22` | Last, because **all of Bitwarden** lives here today; expect a short Bitwarden outage while it reschedules (mssql-0 moves its RBD PVC). On 2026-12-03 mssql-0 took ~3 min to be Ready on its new node; check `https://bw.dlb.im/api/alive` → 200. |
 
 **Vault after every mesh node:** the pod on the upgraded node comes back **sealed**. The other two
 keep serving, so this is not an outage, but unseal before moving on (threshold 3; pass each key
