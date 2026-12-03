@@ -1,4 +1,8 @@
-bpfMasquerade: true
+# `bpf.masquerade` is the chart key. The old top-level `bpfMasquerade` was not a
+# chart value and rendered nothing; enable-bpf-masquerade=true lived only as a
+# live patch to cilium-config. Egress gateway requires BPF masquerade.
+bpf:
+  masquerade: true
 cgroup:
   autoMount:
     enabled: false
@@ -39,6 +43,14 @@ externalIPs:
   enabled: true
 hubble:
   enabled: true
+  # cronJob: certgen issues hubble-server-certs / hubble-relay-client-certs
+  # in-cluster from cilium-ca and renews them every 4 months. The `helm` method
+  # only renewed on re-render, and ArgoCD ignores these secrets, so they never
+  # renewed (would have expired 2027-02-13). Cluster Mesh certs keep their own
+  # method (helm) and are untouched.
+  tls:
+    auto:
+      method: cronJob
   relay:
     enabled: true
     replicas: 1
