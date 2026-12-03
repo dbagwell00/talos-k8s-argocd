@@ -354,9 +354,9 @@ Researched 2026-12-03 from the Cilium docs at each release tag (`compatibility.r
 
 | Phase | Change | Notes |
 |---|---|---|
-| 0 | Items 1–2 above, through Git | Expect **no** agent restart from item 1 (render == live). Item 2 adds a certgen Job/CronJob. |
-| 1 | Cilium 1.17.2 → **1.17.18** | Patch only. |
-| 2 | Gateway API → v1.3.0, then Cilium → **1.18.17** | |
+| 0 | Items 1–2 above, through Git | **Done 2026-12-03** (#146). No agent restart. Then one shared CA (below). |
+| 1 | Cilium 1.17.2 → **1.17.18** | **Done 2026-12-03** (#148 mesh, #149 cilium). Image-only. ~35–50 s per cluster; 1–2 missed 2 s gateway probes. |
+| 2 | Gateway API → v1.3.0, then Cilium → **1.18.17** | **Done 2026-12-03** (#151 CRDs, #152 mesh, #154 cilium). Also fixed the Cluster Mesh NodePort collision (#153). |
 | 3 | v2 CRDs (item 3), Gateway API → v1.4.1, then Cilium → **1.19.11** | Remove `externalIPs.enabled`. |
 | 4 | Gateway API → v1.6.1, then Cilium → **1.20.5** | CNI spec v1.0.0 by default, so check Multus (`snapshot-thick`, floating) still gives vpn-gateway its `net1`. |
 | 5 | k8s 1.34 → 1.35 → 1.36 via `upgrade-k8s` | Before each: removed-API scan (pluto/kubent) and component versions (ArgoCD, CNPG, ceph-csi, cert-manager, ESO, Velero, kube-prometheus-stack). Read every dry-run manifest diff (CoreDNS trap). |
@@ -369,6 +369,32 @@ Researched 2026-12-03 from the Cilium docs at each release tag (`compatibility.r
    clusters connected; LB IPs answer (L2 announcements); `bw.dlb.im/api/alive` returns 200; vpn-gateway `net1`
    is present and erl is Ready; Hubble relay works.
 4. Rollback = revert the commit (ArgoCD rolls back). Only valid between adjacent minors.
+
+### Lessons from phases 0–2 (2026-12-03)
+
+- **Preflight renders more than the pre-flight check.** The `helm template … preflight.enabled=true` output also contains
+  `Secret/cilium-clustermesh` (and on talos-cilium the cilium-ingress Service/Endpoints/IngressClass). Apply **only** the
+  `cilium-pre-flight` ServiceAccount, ClusterRole, ClusterRoleBinding, DaemonSet and Deployment, or you overwrite Cluster Mesh trust.
+- **The app manifests are not git-synced.** After merging a `targetRevision` bump, run
+  `kubectl --context admin@talos-cilium apply -f cilium-mesh-apps.yaml` (or `cilium-apps.yaml`). `rollout status` succeeds
+  instantly before ArgoCD syncs, so wait for the DaemonSet image tag to change first.
+- **Cluster Mesh NodePorts must differ between clusters.** With KPR, a cluster treats `<any known node IP, peers included>:<its own
+  NodePort>` as local. When both served 32379, talos-cilium's KVStoreMesh dial to mesh was redirected to **its own** apiserver
+  (`etcdserver: permission denied` on cluster-config). talos-cilium now serves on **30079**, mesh on 32379 (#153).
+- **Read Cluster Mesh state from KVStoreMesh, not the agent.** Use `kubectl exec deploy/clustermesh-apiserver -c kvstoremesh --
+  /usr/bin/clustermesh-apiserver kvstoremesh-dbg status --verbose`, and check `cluster-id=` and that the etcd ID differs from your own.
+  The agent's `cilium-dbg status` kept showing a stale 1/1.
+- **Health:** count `(stack|agent): +OK` lines in `cilium-health status --verbose`; 28 = 7 nodes × node/endpoint × ICMP/HTTP.
+  From 1.18 the probes are spread over a ~2m40s interval, so wait a full interval after a rollout.
+- **One Cilium CA:** talos-cilium's `cilium-ca` was replaced with mesh's (the Cluster Mesh certs already used it), so cross-cluster
+  Hubble works. It expires 2029-02-07. The old CA is kept as `kube-system/cilium-ca-pre-20261203`. After a CA change, delete the
+  hubble-relay pod; it stays in gRPC backoff otherwise.
+- **Gateway API CRD file** = upstream `experimental-install.yaml` **plus `GatewayClass cilium`**. The app prunes, so dropping the
+  GatewayClass would delete every Gateway. `backendlbpolicies` (dropped upstream in v1.3.0) was not pruned; it's harmless.
+- **1.18 startup noise:** `failed to list *v2.CiliumCIDRGroup` until the operator upgrades the CRD, health.sock refused,
+  and `l2 responder map … key does not exist`. All clear within a few minutes.
+- **Not Cilium, but found while verifying:** bitwarden-sso restart-looped at a 100m CPU limit (raised to 500m, #150), and all
+  Bitwarden pods must share one node because the RWO RBD PVCs are shared (Multi-Attach deadlock if one moves).
 
 ## Cleanup, after step 4
 
