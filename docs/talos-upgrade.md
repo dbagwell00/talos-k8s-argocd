@@ -13,8 +13,8 @@ need to interleave the two:
 | 2 | k8s 1.33.0 → **1.33.13** patch, both clusters ([below](#step-2-kubernetes-13313-patch)) | no | ✅ both clusters 2026-12-03 |
 | 3 | Talos → **1.12.12** on all 7 nodes | yes | ✅ all 7 nodes 2026-12-03 (etcd now 3.6.14) |
 | 4 | Talos → **1.14.7** on all 7 nodes | yes | ✅ all 7 nodes 2026-12-03 (etcd 3.7.4, kernel 6.18.65; Talos API now negotiates X25519MLKEM768) |
-| 5 | Cilium 1.17.2 → whatever k8s 1.37 needs ([below](#steps-5-6-cilium-then-kubernetes-minors)) | no (rolling DaemonSet) | not yet planned |
-| 6 | k8s 1.34 → 1.35 → 1.36 → 1.37, one minor at a time | no | not yet planned |
+| 5 | Cilium 1.17.2 → 1.20.5, one minor at a time, after phase-0 fixes ([below](#steps-5-6-cilium-then-kubernetes-minors)) | no (rolling DaemonSet) | planned 2026-12-03 |
+| 6 | k8s 1.34 → 1.35 → **1.36** (1.37 waits for Cilium 1.21) | no | planned |
 
 Step 2 is the security win: 1.33.0 is the original April 2025 release, and 1.33.13
 (2026-06-12) was the last patch before 1.33 reached end-of-life. It needs nothing but Talos
@@ -303,16 +303,72 @@ is unaffected: no pod restarts, so it doesn't re-seal. Update the local kubelet/
 
 ## Steps 5-6: Cilium, then Kubernetes minors
 
-**Not planned in detail yet.** Write this section before starting step 5. Known constraints:
-- Kubernetes control planes can't skip minors: 1.33 → 1.34 → 1.35 → 1.36 → 1.37, each one an
-  `upgrade-k8s --to 1.3X.<latest>`.
-- Cilium 1.17.2 (March 2025) was released before Kubernetes 1.33, so it needs upgrading before
-  the first minor jump. Check Cilium's per-release Kubernetes compatibility matrix and its
-  one-minor-at-a-time upgrade rule to find the Cilium sequence. It's GitOps-managed through
-  `k8s/infrastructure/cilium/values.yaml` on both clusters (clustermesh, so keep them in step).
-- Before each minor: scan both clusters for removed APIs (pluto or kubent), and check the
-  versions of ArgoCD, CNPG, ceph-csi, cert-manager, external-secrets, Velero, multus and the
-  kube-prometheus-stack charts against the target Kubernetes version.
+Researched 2026-12-03 from the Cilium docs at each release tag (`compatibility.rst`,
+`upgrade.rst`, the per-version upgrade notes) and checked against both clusters.
+
+### Constraints
+
+| Cilium | k8s tested | Gateway API needed | Latest patch |
+|---|---|---|---|
+| **1.17** (both clusters, 1.17.2) | 1.29–1.32 (we already run 1.33) | – | 1.17.18 |
+| 1.18 | 1.30–1.33 | ≥ v1.3.0 | 1.18.17 |
+| 1.19 | 1.32–1.35 | ≥ v1.4.1 | 1.19.11 |
+| 1.20 | 1.33–1.36 | **≥ v1.6.1** | 1.20.5 |
+| 1.21 | not released | | |
+
+- Cilium's rule: **one minor at a time, and the latest patch of the current minor first.**
+  Rollback is only tested between consecutive minors.
+- **No released Cilium supports Kubernetes 1.37,** so the end state for now is **Cilium 1.20 + k8s 1.36**.
+  k8s 1.37 waits for Cilium 1.21 (the cadence suggests about Feb 2027).
+- Each Cilium upgrade briefly disrupts **Gateway API traffic**, because Envoy restarts and connections reset:
+  Bitwarden, Vault and registry on mesh, and spacetraders-fed on cilium. L3/L4 traffic isn't affected.
+- Cluster Mesh tolerates a one-minor skew, so upgrade one cluster, verify it, then do the other.
+- Neither cluster has any NetworkPolicy, CNP or CCNP, so the 1.19 change to Cluster Mesh policy
+  selection (`policy-default-local-cluster`) doesn't matter here.
+
+### Problems found that must be fixed first (phase 0, no version change)
+
+1. **ArgoCD never applies `cilium-config`.** Both Cilium apps ignore `ConfigMap/cilium-config /data`
+   with `RespectIgnoreDifferences=true`. A chart upgrade would roll new agents onto the old
+   config. That ignore originally protected a live-patched MTU, which is now in values.
+   - mesh: the rendered 1.17.2 config matches live exactly (156 keys), so the ignore hides nothing.
+   - cilium: the only diff is **`enable-bpf-masquerade=true`**, which is live but not rendered. `values.yaml` has
+     `bpfMasquerade: true` at the top level, which is not a chart key. The real key is `bpf.masquerade`.
+     Egress gateway requires BPF masquerade, so dropping the ignore without fixing this would break it.
+   - Fix: set `bpf.masquerade: true`, re-render (must equal live), then remove `cilium-config` from
+     `ignoreDifferences` in both apps. Keep the cert/secret ignores.
+2. **Hubble certs expire Feb 13–14, 2027** (`hubble-server-certs` on both clusters, `hubble-relay-client-certs`
+   on cilium). They come from the `helm` method, and ArgoCD ignores those secrets, so they never renew.
+   Fix: `hubble.tls.auto.method: cronJob`. certgen issues and renews them in-cluster from `cilium-ca`, which
+   has `ca.key` on both clusters. Cluster Mesh and CA certs are valid until 2029.
+3. **`cilium.io/v2alpha1`** for `CiliumLoadBalancerIPPool` / `CiliumL2AnnouncementPolicy`
+   (`k8s/infrastructure/cilium/{ippool,l2-policy}.yaml` and the mesh overlay) is deprecated in 1.19.
+   Move to whatever versions the 1.18 CRDs serve before going to 1.19.
+4. **Gateway API CRDs are v1.2.0** (experimental channel, `k8s/infrastructure/gateway-api/overlays/*`).
+   Only Gateway + HTTPRoute are in use, which are stable resources. Bump the CRDs one step ahead of
+   each Cilium minor: v1.3.0, then v1.4.1, then v1.6.1.
+5. Drop `externalIPs.enabled` from values at 1.19 (the flag is removed; KPR=true covers it).
+   `clustermesh.apiserver.kvstoremesh.enabled` isn't set, so there's nothing to do.
+
+### Sequence
+
+| Phase | Change | Notes |
+|---|---|---|
+| 0 | Items 1–2 above, through Git | Expect **no** agent restart from item 1 (render == live). Item 2 adds a certgen Job/CronJob. |
+| 1 | Cilium 1.17.2 → **1.17.18** | Patch only. |
+| 2 | Gateway API → v1.3.0, then Cilium → **1.18.17** | |
+| 3 | v2 CRDs (item 3), Gateway API → v1.4.1, then Cilium → **1.19.11** | Remove `externalIPs.enabled`. |
+| 4 | Gateway API → v1.6.1, then Cilium → **1.20.5** | CNI spec v1.0.0 by default, so check Multus (`snapshot-thick`, floating) still gives vpn-gateway its `net1`. |
+| 5 | k8s 1.34 → 1.35 → 1.36 via `upgrade-k8s` | Before each: removed-API scan (pluto/kubent) and component versions (ArgoCD, CNPG, ceph-csi, cert-manager, ESO, Velero, kube-prometheus-stack). Read every dry-run manifest diff (CoreDNS trap). |
+
+**Each Cilium phase, per cluster (mesh first: fewer workloads; then cilium):**
+1. Pre-flight: `helm template … --set preflight.enabled=true,agent=false,operator.enabled=false`,
+   then apply the `cilium-pre-flight-check` DaemonSet. It pre-pulls the images and validates; wait for READY = node count, then delete it.
+2. Bump `targetRevision` in `cilium-mesh-apps.yaml` (or `cilium-apps.yaml`) and merge. ArgoCD rolls the DaemonSet.
+3. Verify: all `cilium`/`cilium-envoy` pods Ready; `cilium-dbg status` and the Cluster Mesh status show both
+   clusters connected; LB IPs answer (L2 announcements); `bw.dlb.im/api/alive` returns 200; vpn-gateway `net1`
+   is present and erl is Ready; Hubble relay works.
+4. Rollback = revert the commit (ArgoCD rolls back). Only valid between adjacent minors.
 
 ## Cleanup, after step 4
 
