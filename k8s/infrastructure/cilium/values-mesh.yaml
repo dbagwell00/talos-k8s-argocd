@@ -37,7 +37,7 @@ clustermesh:
     enabled: true
     clusters:
     - name: talos-cilium
-      port: 32380
+      port: 32379
       ips:
       - 192.168.3.20
 cni:
