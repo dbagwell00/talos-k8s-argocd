@@ -23,7 +23,10 @@ component:
   admin:
     resources:
       limits:
-        cpu: 100m
+        # Since Talos 1.14 (kernel 6.18), 100m CFS-throttled ~10% of periods and
+        # ~11% of 1 s liveness probes timed out (15-25 per 30 min vs 1-2 before).
+        # Same fix as sso: request unchanged, the limit only allows bursting.
+        cpu: 500m
         memory: 128Mi
       requests:
         cpu: 50m
