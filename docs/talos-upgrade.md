@@ -13,8 +13,8 @@ need to interleave the two:
 | 2 | k8s 1.33.0 → **1.33.13** patch, both clusters ([below](#step-2-kubernetes-13313-patch)) | no | ✅ both clusters 2026-12-03 |
 | 3 | Talos → **1.12.12** on all 7 nodes | yes | ✅ all 7 nodes 2026-12-03 (etcd now 3.6.14) |
 | 4 | Talos → **1.14.7** on all 7 nodes | yes | ✅ all 7 nodes 2026-12-03 (etcd 3.7.4, kernel 6.18.65; Talos API now negotiates X25519MLKEM768) |
-| 5 | Cilium 1.17.2 → 1.20.5, one minor at a time, after phase-0 fixes ([below](#steps-5-6-cilium-then-kubernetes-minors)) | no (rolling DaemonSet) | planned 2026-12-03 |
-| 6 | k8s 1.34 → 1.35 → **1.36** (1.37 waits for Cilium 1.21) | no | planned |
+| 5 | Cilium 1.17.2 → 1.20.5, one minor at a time, after phase-0 fixes ([below](#steps-5-6-cilium-then-kubernetes-minors)) | no (rolling DaemonSet) | **done 2026-12-03** (1.20.5) |
+| 6 | k8s 1.34 → 1.35 → **1.36** (1.37 waits for Cilium 1.21) | no | **done 2026-12-03** (1.36.7) |
 
 Step 2 is the security win: 1.33.0 is the original April 2025 release, and 1.33.13
 (2026-06-12) was the last patch before 1.33 reached end-of-life. It needs nothing but Talos
@@ -357,9 +357,9 @@ Researched 2026-12-03 from the Cilium docs at each release tag (`compatibility.r
 | 0 | Items 1–2 above, through Git | **Done 2026-12-03** (#146). No agent restart. Then one shared CA (below). |
 | 1 | Cilium 1.17.2 → **1.17.18** | **Done 2026-12-03** (#148 mesh, #149 cilium). Image-only. ~35–50 s per cluster; 1–2 missed 2 s gateway probes. |
 | 2 | Gateway API → v1.3.0, then Cilium → **1.18.17** | **Done 2026-12-03** (#151 CRDs, #152 mesh, #154 cilium). Also fixed the Cluster Mesh NodePort collision (#153). |
-| 3 | v2 CRDs (item 3), Gateway API → v1.4.1, then Cilium → **1.19.11** | Remove `externalIPs.enabled`. |
-| 4 | Gateway API → v1.6.1, then Cilium → **1.20.5** | CNI spec v1.0.0 by default, so check Multus (`snapshot-thick`, floating) still gives vpn-gateway its `net1`. |
-| 5 | k8s 1.34 → 1.35 → 1.36 via `upgrade-k8s` | Before each: removed-API scan (pluto/kubent) and component versions (ArgoCD, CNPG, ceph-csi, cert-manager, ESO, Velero, kube-prometheus-stack). Read every dry-run manifest diff (CoreDNS trap). |
+| 3 | v2 CRDs (item 3), Gateway API → v1.4.1, then Cilium → **1.19.11** | **Done 2026-12-03** (#155 pools v2, #156 CRDs, #157 values: dropped `externalIPs.enabled`, pinned `clustermesh.apiserver.tls.authMode: legacy`; #158 mesh, #159 cilium). |
+| 4 | Gateway API → v1.6.1, then Cilium → **1.20.5** | CNI spec v1.0.0 by default, so check Multus (`snapshot-thick`, floating) still gives vpn-gateway its `net1`. **Done 2026-12-03** (#160 CRDs, #161 mesh, #162 cilium). Multus thick works with the 1.0.0 conflist. |
+| 5 | k8s 1.34 → 1.35 → 1.36 via `upgrade-k8s` | Before each: removed-API scan (pluto/kubent) and component versions (ArgoCD, CNPG, ceph-csi, cert-manager, ESO, Velero, kube-prometheus-stack). Read every dry-run manifest diff (CoreDNS trap). **Done 2026-12-03:** 1.34.13 → 1.35.11 → 1.36.7, mesh first, 5–7 min per cluster per hop, 0 failed probes. |
 
 **Each Cilium phase, per cluster (mesh first: fewer workloads; then cilium):**
 1. Pre-flight: `helm template … --set preflight.enabled=true,agent=false,operator.enabled=false`,
@@ -395,6 +395,24 @@ Researched 2026-12-03 from the Cilium docs at each release tag (`compatibility.r
   and `l2 responder map … key does not exist`. All clear within a few minutes.
 - **Not Cilium, but found while verifying:** bitwarden-sso restart-looped at a 100m CPU limit (raised to 500m, #150), and all
   Bitwarden pods must share one node because the RWO RBD PVCs are shared (Multi-Attach deadlock if one moves).
+
+### Lessons from phases 3–5 (2026-12-03)
+
+- **1.19 changes the Cluster Mesh `authMode` default to `migration`.** Our certs are hand-made (shared `CN=remote`) and
+  ArgoCD-ignored, so `clustermesh.apiserver.tls.authMode: legacy` is pinned in both values files.
+- **The certgen Job carries a hash in its name since 1.19**, and the Cilium apps don't prune. After each bump the previous
+  `hubble-generate-certs-<hash>` Job stays and the app shows **OutOfSync**: delete the old Job.
+- **Gateway API v1.6.1** replaces `xlistenersets` with `listenersets` (the empty old CRD isn't pruned) and adds the
+  `safe-upgrades` ValidatingAdmissionPolicy, which blocks downgrades and experimental-over-standard.
+- **CNI 1.0.0 (Cilium 1.20):** check it by creating a new pod on every node, with a `vpn-client-network` attachment on
+  talos-cilium. Existing pods prove nothing.
+- **`upgrade-k8s` noise:**
+  - Old control-plane containers exit with `Error`.
+  - cilium-operator loses its leader lease and restarts.
+  - On one hop, kcm and the scheduler crash-looped for about 15 s (`forbidden` on `extension-apiserver-authentication`) while apiserver RBAC warmed up.
+  - ExternalSecrets that read Vault through the talos-cilium apiserver failed until a `force-sync` annotation.
+- **Found while testing:** `vpn-client-network` uses `host-local` IPAM, which is per node, over a shared .100–.200 range, so two
+  nodes can hand out the same net1 IP (seen: .199, .200, .100 on cilium-1 and cilium-2). Fix with whereabouts IPAM or per-node ranges.
 
 ## Cleanup, after step 4
 
