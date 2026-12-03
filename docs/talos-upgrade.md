@@ -12,7 +12,7 @@ need to interleave the two:
 | 1 | Talos → **1.10.9** on all 7 nodes | yes, one node at a time | ✅ all 7 nodes done 2026-12-03 (~2 min/node, ~1 h total incl. checks) |
 | 2 | k8s 1.33.0 → **1.33.13** patch, both clusters ([below](#step-2-kubernetes-13313-patch)) | no | ✅ both clusters 2026-12-03 |
 | 3 | Talos → **1.12.12** on all 7 nodes | yes | ✅ all 7 nodes 2026-12-03 (etcd now 3.6.14) |
-| 4 | Talos → **1.14.7** on all 7 nodes | yes | |
+| 4 | Talos → **1.14.7** on all 7 nodes | yes | ✅ all 7 nodes 2026-12-03 (etcd 3.7.4, kernel 6.18.65; Talos API now negotiates X25519MLKEM768) |
 | 5 | Cilium 1.17.2 → whatever k8s 1.37 needs ([below](#steps-5-6-cilium-then-kubernetes-minors)) | no (rolling DaemonSet) | not yet planned |
 | 6 | k8s 1.34 → 1.35 → 1.36 → 1.37, one minor at a time | no | not yet planned |
 
@@ -97,9 +97,10 @@ evening, cilium first and mesh after it.
      chmod +x ~/bin/talosctl-$v
    done
    ```
-   For each hop, run the upgrade with the **target** version's client. If the 1.14.7 client
-   refuses to talk to a 1.12 node (because of the `LifecycleService` change), run that hop
-   with `talosctl-1.12.12` and switch clients afterward.
+   For each hop, run the upgrade with the **target** version's client, except **1.12 → 1.14**:
+   the 1.14 client defaults to the new `LifecycleService` API (it has a `--legacy` flag to force
+   the old one). On 2026-12-03 that hop was run with `talosctl-1.12.12` plus the 1.14.7 factory image,
+   which is the path we'd already proven against 1.12 nodes. Use the 1.14.7 client from then on.
 2. **Silence Alertmanager** on talos-cilium for each node (both clusters email through it),
    or expect NodeNotReady / etcd / Vault-sealed mail. Expire the silences once the node passes its gates:
    ```sh
