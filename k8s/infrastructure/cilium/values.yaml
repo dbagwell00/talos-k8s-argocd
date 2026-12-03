@@ -22,6 +22,14 @@ clustermesh:
     replicas: 1
     service:
       type: NodePort
+      # MUST differ from talos-mesh's clustermesh-apiserver NodePort (32379).
+      # With KPR, Cilium treats <any known node IP, Cluster Mesh peers included>
+      # :<local NodePort> as its own NodePort, so if both clusters serve 32379,
+      # talos-cilium's KVStoreMesh dialing mesh:32379 is silently redirected to
+      # its OWN apiserver (seen 2026-12-03: "permission denied" on mesh's
+      # cluster-config). 30079 is in the static NodePort band (30000-30085),
+      # which auto-allocation avoids, and is unused on both clusters.
+      nodePort: 30079
     tolerations:
     - key: node-role.kubernetes.io/control-plane
       operator: Exists
