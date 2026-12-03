@@ -1,0 +1,198 @@
+# Talos upgrade runbook: 1.8.3 → 1.14.7 (both clusters)
+
+Written 2026-12-03 from the live clusters and the Talos source at each release tag.
+Kubernetes stays at **v1.33.0** the whole way; upgrading Kubernetes is a separate,
+later step ([below](#after-kubernetes-and-cilium)).
+
+## Why
+
+- Both clusters run Talos **1.8.3** with Kubernetes **1.33.0**. Talos 1.8 was never
+  validated with 1.33, so this pairing is unsupported today.
+- Kernel 6.6.60 has the `memory.stat` bug that turns `kubectl top node` into `<unknown>`.
+- Post-quantum TLS: Talos 1.8 is built with Go 1.22, so apid (:50000) only does classical
+  key exchange. Talos 1.10+ is built with Go 1.24+, which adds hybrid ML-KEM.
+
+## The path: three hops, not six
+
+Each Talos release declares the oldest version it can upgrade from and the Kubernetes range
+it accepts (`pkg/machinery/compatibility/talos1XX/*.go` at each tag):
+
+| Target | Upgrades from | Kubernetes range | Kernel | etcd | Go |
+|---|---|---|---|---|---|
+| 1.9.6 | ≥ 1.8.0 | 1.27 – **1.32** ✗ | 6.12 | 3.5 | 1.23 |
+| **1.10.9** | ≥ 1.8.0 | 1.28 – 1.33 ✓ | 6.12 | 3.5.2x | 1.24 |
+| 1.11.6 | ≥ 1.9.0 | 1.29 – 1.34 | 6.12 | 3.6 | 1.24 |
+| **1.12.12** | ≥ 1.10.0 | 1.30 – 1.35 ✓ | 6.18 | 3.6 | 1.25 |
+| 1.13.13 | ≥ 1.11.0 | 1.31 – 1.36 | 6.18 | 3.6 | 1.26 |
+| **1.14.7** | ≥ 1.12.0 | 1.32 – 1.37 ✓ | 6.18 | 3.7 | 1.26 |
+
+**1.8.3 → 1.10.9 → 1.12.12 → 1.14.7.** Skip 1.9 because it rejects Kubernetes 1.33.
+The order also takes etcd through the required steps: 3.5.2x (1.10), then 3.6 (1.12), then
+3.7 (1.14 runs etcd 3.6+ only). Nothing pins `cluster.etcd.image`, so etcd follows Talos.
+
+Seven nodes × three hops = **21 node upgrades**, about 5–10 minutes each. Plan one hop per
+evening, cilium first and mesh after it.
+
+## Fixed facts
+
+| | |
+|---|---|
+| Image Factory schematic | `ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515` = `siderolabs/qemu-guest-agent` only |
+| Installer | `factory.talos.dev/installer/ce4c9805…7515:<version>`. 200 OK verified for v1.10.9, v1.12.12, v1.14.7 |
+| Boot | SeaBIOS + GRUB (`BOOT_IMAGE=/A/vmlinuz`). 1.10+ keeps GRUB on upgrade; 1.12 sets `grubUseUKICmdline=false` on upgraded nodes. No action needed. |
+| talos-cilium | cilium-1 `.3.20` (VM 8001, prox01) · cilium-2 `.3.22` (8002, prox02) · cilium-3 `.3.24` (8003, prox03) · cilium-4 `.3.26` (8004, prox04). 4 etcd members, so it survives 1 down. |
+| talos-mesh | mesh-1 `.5.20` (9001, prox01) · mesh-2 `.5.22` (9002, prox02) · mesh-3 `.5.24` (9003, prox04). 3 etcd members, so it survives 1 down. |
+
+> ⚠️ **Never upgrade without `--image factory.talos.dev/…`.** Both live configs still say
+> `machine.install.image: ghcr.io/siderolabs/installer:v1.10.1`, the plain image *without*
+> qemu-guest-agent. Using it would silently drop the agent, which breaks `qm shutdown` and
+> the resize procedure. As of 1.14, `ghcr.io/siderolabs/installer` is no longer published at all.
+
+## Release-note changes checked against this setup
+
+| Version | Change | Effect here |
+|---|---|---|
+| 1.9 | i915/amdgpu moved to extensions; `talosctl disks` removed | none (hop skipped anyway) |
+| 1.10 | cgroups v1 removed | none (already v2) |
+| 1.10 | `.machine.install.extensions` ignored | none: extensions come from the factory schematic |
+| 1.10 | kernel args live in the UKI on fresh UEFI installs | none: BIOS/GRUB, existing install |
+| 1.10 | unified `/usr` rootfs; extensions must follow | qemu-guest-agent from the factory is built per version ✓ |
+| 1.11 | image refs in config must carry a tag | ours do (`kube-apiserver:v1.33.0` …) ✓ |
+| 1.12 | etcd image from `registry.k8s.io/etcd` | registry discovery is disabled, but image pulls are not; just make sure the nodes can reach registry.k8s.io |
+| 1.12 | apiserver uses CIS cipher-suite defaults | TLS 1.3 clients unaffected; old TLS 1.2 tooling could fail (unlikely) |
+| 1.12 | `.machine.network` / `.machine.registries` deprecated | still supported; migrate later |
+| 1.13 | upgrades go through `LifecycleService` | use talosctl ≥ 1.12 for the 1.12→1.14 hop (see step 0) |
+| 1.14 | etcd `/metrics` + `/health` move from 2379 to **2383** | the mesh kube-prometheus-stack has `kubeEtcd: true`, but no `etcd_*` series are scraped today, so nothing breaks; fix the target if you ever want etcd metrics |
+| 1.14 | in-tree volume plugins deprecated (kubelet sandbox) | none: all storage is CSI (ceph-csi, smb) |
+| 1.14 | workload isolation / `FilesystemTrimConfig` are opt-in docs | upgraded nodes keep the old behavior |
+| 1.14 | `send_redirects=0` by default | vpn-gateway routes via its macvlan default route, not ICMP redirects; still confirm egress after cilium nodes |
+| 1.14 | `apply-config --mode=reboot` removed | update any muscle memory |
+
+## Step 0: once, before the first hop
+
+1. **Get matching talosctl binaries** (local client is 1.10.1):
+   ```sh
+   mkdir -p ~/bin
+   for v in 1.10.9 1.12.12 1.14.7; do
+     curl -fsSL -o ~/bin/talosctl-$v \
+       https://github.com/siderolabs/talos/releases/download/v$v/talosctl-linux-amd64
+     chmod +x ~/bin/talosctl-$v
+   done
+   ```
+   For each hop, run the upgrade with the **target** version's client. If the 1.14.7 client
+   refuses to talk to a 1.12 node (because of the `LifecycleService` change), run that hop
+   with `talosctl-1.12.12` and switch clients afterward.
+2. **Silence Alertmanager** on talos-cilium for the maintenance window (both clusters email
+   through it), or expect NodeNotReady / etcd / Vault-sealed mail.
+3. **Pre-flight check of both clusters.** It must be clean before starting:
+   ```sh
+   talosctl --context talos-cilium -n 192.168.3.20 health
+   talosctl --context talos-mesh   -n 192.168.5.20 health
+   kubectl get nodes -o custom-columns=N:.metadata.name,T:.spec.taints   # no control-plane NoSchedule
+   ceph -s                                                                # on a prox host: HEALTH_OK
+   ```
+   Also confirm no thread is stuck in D state (csi-mount-probe `csi_dstate_task_seconds`).
+   A pod stuck on a dead CIFS mount makes the graceful drain abort.
+
+## Every hop, every node: the loop
+
+Set per hop: `V=1.10.9` (then `1.12.12`, then `1.14.7`),
+`S=ce4c980550dd2ab1b17bbf2b08801c7eb59418eafe8f279833297925d67c7515`,
+`IMG=factory.talos.dev/installer/$S:v$V`, `T=~/bin/talosctl-$V`.
+
+**Start of each hop, per cluster:** take an etcd snapshot (keep it outside the repo):
+```sh
+mkdir -p ~/talos-backups
+$T --context talos-cilium -n 192.168.3.20 etcd snapshot ~/talos-backups/cilium-etcd-$(date +%F)-pre-$V.db
+$T --context talos-mesh   -n 192.168.5.20 etcd snapshot ~/talos-backups/mesh-etcd-$(date +%F)-pre-$V.db
+```
+
+**Per node:**
+```sh
+$T --context <ctx> -n <ip> upgrade --image $IMG --wait      # cordons, drains, installs to the B side, reboots
+```
+No `--preserve` flag: talosctl 1.10+ no longer has it, and upgrades always keep EPHEMERAL (`/var`).
+`--wait` is the default (30 min timeout).
+
+**Gate before the next node.** Every item must pass:
+```sh
+$T --context <ctx> -n <ip> version | grep Tag                 # server = v$V
+$T --context <ctx> -n <ip> get extensions                     # qemu-guest-agent present
+ssh root@<prox host> qm agent <vmid> ping                     # Proxmox sees the agent
+$T --context <ctx> -n <first-other-node> etcd members         # all members listed
+$T --context <ctx> -n <ip> etcd status                        # this member healthy, no errors
+kubectl get node <name>                                       # Ready, uncordoned
+kubectl -n kube-system get pod -o wide --field-selector spec.nodeName=<name> | grep -E 'cilium|csi'
+```
+`talosctl health` against the whole cluster is the final check for the node.
+
+**If the node doesn't come back healthy:** `talosctl -n <ip> rollback` boots the previous
+partition (A/B). It works until the next upgrade of that node overwrites the other side. A
+node that fails to boot the new image falls back on its own.
+
+## talos-cilium order: 4 → 3 → 2 → 1
+
+| Node | Watch for |
+|---|---|
+| cilium-4 `.3.26` | Hosts **vpn-gateway** and argocd-server today. After the hop, run the Multus check below. Let it soak **a day** on the first hop (new kernel + krbd/CephFS + Cilium 1.17.2) before doing the rest. |
+| cilium-3 `.3.24` | csi-rbdplugin may crash-loop ~2 min (`10.96.0.1:443 i/o timeout`) until the Cilium agent is ready; this is normal. |
+| cilium-2 `.3.22` | none |
+| cilium-1 `.3.20` | Hosts **spacetraders-pg-1**, the only instance (`instances: 1`). Its PDB allows 0 disruptions, so the drain will hang on it. See below. |
+
+**cilium-1 / spacetraders Postgres.** There's no replica to switch over to. A `delete` bypasses
+the PDB (an eviction doesn't), so move the pod by hand, and accept a 1–2 minute DB outage:
+```sh
+kubectl cordon talos-cilium-1
+kubectl -n spacetraders delete pod spacetraders-pg-1           # CNPG recreates it on the same RBD PVC, on another node
+kubectl -n spacetraders get pod spacetraders-pg-1 -o wide -w   # wait Running/Ready elsewhere
+# then the normal upgrade of cilium-1
+```
+Don't use CNPG's `nodeMaintenanceWindow` live: ArgoCD self-heal is on for
+`talos-cilium-spacetraders-pg` and would revert it.
+
+**Multus check after every cilium node** (pods scheduled before multus writes its CNI config
+get no `net1`):
+```sh
+kubectl -n vpn-gateway exec deploy/vpn-gateway -- ip -br addr | grep net1     # 192.168.3.254
+kubectl -n spacetraders-erl get pod -l app=spacetraders-erl                    # Ready
+```
+If either lacks net1, delete the **gateway pod first**, then the erl pod.
+
+**CPU headroom.** Requests sit at 67–93% per node, so some evicted pods stay Pending until the node
+returns. That's expected; check that Pending clears after each node rejoins.
+
+## talos-mesh order: 3 → 1 → 2
+
+| Node | Watch for |
+|---|---|
+| mesh-3 `.5.24` | Hosts vault-1. |
+| mesh-1 `.5.20` | Hosts vault-0 and the Bitwarden kopia jobs. |
+| mesh-2 `.5.22` | Last, because **all of Bitwarden** lives here today; expect a short Bitwarden outage while it reschedules (mssql-0 moves its RBD PVC). |
+
+**Vault after every mesh node:** the pod on the upgraded node comes back **sealed**. The other two
+keep serving, so this is not an outage, but unseal before moving on (threshold 3; pass each key
+as an argument, since stdin `-` fails to parse):
+```sh
+KUBECONFIG=~/.kube/config-talos-mesh kubectl -n vault exec vault-N -c vault -- vault status
+KUBECONFIG=~/.kube/config-talos-mesh kubectl -n vault exec vault-N -c vault -- vault operator unseal <key>   # ×3
+```
+That's 3 unseals per hop, 9 in total. Never store the keys anywhere.
+
+## After each hop
+
+Fix the config drift so a future reinstall or upgrade can't pick up the plain installer:
+```sh
+$T --context <ctx> -n <ip> patch mc --mode=no-reboot -p \
+  '[{"op":"replace","path":"/machine/install/image","value":"factory.talos.dev/installer/'$S':v'$V'"}]'
+```
+Do this for all seven nodes, then make the same edit in the local, gitignored
+`talos/_out/controlplane.yaml`.
+
+## After: Kubernetes and Cilium
+
+- Kubernetes 1.33.0 → latest 1.33.x patch: `talosctl upgrade-k8s --to 1.33.x`, one cluster at a time.
+- Kubernetes 1.34+ needs a newer Cilium first (1.17.2 predates 1.34). That's a separate plan.
+- Optional on 1.14: add a `FilesystemTrimConfig` document (weekly trim). It only reclaims
+  local-lvm thin space if the VM disks have `discard=on` in Proxmox.
+- Delete the extra talosctl binaries, keeping 1.14.7 as `talosctl`, and update the client-version
+  note in TALOS.md.
