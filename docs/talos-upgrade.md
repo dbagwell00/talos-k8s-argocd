@@ -11,7 +11,7 @@ need to interleave the two:
 |---|---|---|---|
 | 1 | Talos → **1.10.9** on all 7 nodes | yes, one node at a time | ✅ all 7 nodes done 2026-12-03 (~2 min/node, ~1 h total incl. checks) |
 | 2 | k8s 1.33.0 → **1.33.13** patch, both clusters ([below](#step-2-kubernetes-13313-patch)) | no | ✅ both clusters 2026-12-03 |
-| 3 | Talos → **1.12.12** on all 7 nodes | yes | |
+| 3 | Talos → **1.12.12** on all 7 nodes | yes | ✅ all 7 nodes 2026-12-03 (etcd now 3.6.14) |
 | 4 | Talos → **1.14.7** on all 7 nodes | yes | |
 | 5 | Cilium 1.17.2 → whatever k8s 1.37 needs ([below](#steps-5-6-cilium-then-kubernetes-minors)) | no (rolling DaemonSet) | not yet planned |
 | 6 | k8s 1.34 → 1.35 → 1.36 → 1.37, one minor at a time | no | not yet planned |
@@ -204,9 +204,15 @@ node that fails to boot the new image falls back on its own.
 | cilium-4 `.3.26` | Hosts **vpn-gateway** and argocd-server today. After the hop, run the Multus check below. Let it soak **a day** on the first hop (new kernel + krbd/CephFS + Cilium 1.17.2) before doing the rest. |
 | cilium-3 `.3.24` | csi-rbdplugin may crash-loop ~2 min (`10.96.0.1:443 i/o timeout`) until the Cilium agent is ready; this is normal. |
 | cilium-2 `.3.22` | none |
-| cilium-1 `.3.20` | Hosts **spacetraders-pg-1**, the only instance (`instances: 1`). Its PDB allows 0 disruptions, so the drain will hang on it. See below. |
+| cilium-1 `.3.20` | Hosted **spacetraders-pg-1** before the first hop. |
 
-**cilium-1 / spacetraders Postgres.** There's no replica to switch over to. A `delete` bypasses
+⚠️ **spacetraders-pg-1 moves on every hop**, so check where it is *before each node*:
+`kubectl -n spacetraders get pod spacetraders-pg-1 -o wide`. It's the only instance
+(`instances: 1`) and its PDB allows 0 disruptions, so whichever node hosts it will hang in drain.
+On the 1.12 hop it had moved to cilium-2. It was caught live by waiting for Talos's own cordon, then
+deleting the pod, which gave about 50 s of downtime and needed no manual cordon.
+
+**Moving spacetraders Postgres (on whichever node hosts it).** There's no replica to switch over to. A `delete` bypasses
 the PDB (an eviction doesn't), so move the pod by hand, and accept a short DB outage (3½ min
 on 2026-12-03, most of it CNPG waiting for the RBD volume to detach and reattach):
 ```sh
@@ -232,6 +238,10 @@ If either lacks net1, delete the **gateway pod first**, then the erl pod.
 
 **CPU headroom.** Requests sit at 67–93% per node, so some evicted pods stay Pending until the node
 returns. That's expected; check that Pending clears after each node rejoins.
+
+> **etcd 3.5 → 3.6 is one-way.** The 1.12 hop moves etcd to 3.6.14. Once every member runs it,
+> the storage version becomes 3.6, and rolling a node back to Talos 1.10 (etcd 3.5) no longer
+> works without etcd's downgrade API. The `pre-1.12.12` snapshots in `~/talos-backups/` are the fallback.
 
 ## talos-mesh order: 3 → 1 → 2
 
