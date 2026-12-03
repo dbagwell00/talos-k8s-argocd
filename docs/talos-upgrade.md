@@ -9,7 +9,7 @@ need to interleave the two:
 
 | # | Step | Reboots? | Status |
 |---|---|---|---|
-| 1 | Talos → **1.10.9** on all 7 nodes | yes, one node at a time | cilium-4 done 2026-12-03 |
+| 1 | Talos → **1.10.9** on all 7 nodes | yes, one node at a time | talos-cilium all 4 done 2026-12-03 (~2 min/node); mesh pending |
 | 2 | k8s 1.33.0 → **1.33.13** patch, both clusters ([below](#step-2-kubernetes-13313-patch)) | no | |
 | 3 | Talos → **1.12.12** on all 7 nodes | yes | |
 | 4 | Talos → **1.14.7** on all 7 nodes | yes | |
@@ -207,13 +207,18 @@ node that fails to boot the new image falls back on its own.
 | cilium-1 `.3.20` | Hosts **spacetraders-pg-1**, the only instance (`instances: 1`). Its PDB allows 0 disruptions, so the drain will hang on it. See below. |
 
 **cilium-1 / spacetraders Postgres.** There's no replica to switch over to. A `delete` bypasses
-the PDB (an eviction doesn't), so move the pod by hand, and accept a 1–2 minute DB outage:
+the PDB (an eviction doesn't), so move the pod by hand, and accept a short DB outage (3½ min
+on 2026-12-03, most of it CNPG waiting for the RBD volume to detach and reattach):
 ```sh
 kubectl cordon talos-cilium-1
 kubectl -n spacetraders delete pod spacetraders-pg-1           # CNPG recreates it on the same RBD PVC, on another node
 kubectl -n spacetraders get pod spacetraders-pg-1 -o wide -w   # wait Running/Ready elsewhere
-# then the normal upgrade of cilium-1
+# then the normal upgrade of cilium-1, and afterwards:
+kubectl uncordon talos-cilium-1
 ```
+⚠️ **Talos keeps a cordon it didn't create.** The upgrade un-cordons only a node that it
+cordoned itself. Because cilium-1 was cordoned by hand first, it comes back Ready but still
+`SchedulingDisabled` until you uncordon it.
 Don't use CNPG's `nodeMaintenanceWindow` live: ArgoCD self-heal is on for
 `talos-cilium-spacetraders-pg` and would revert it.
 
