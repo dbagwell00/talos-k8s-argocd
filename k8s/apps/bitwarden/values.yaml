@@ -23,10 +23,12 @@ component:
   admin:
     resources:
       limits:
-        # Since Talos 1.14 (kernel 6.18), 100m CFS-throttled ~10% of periods and
-        # ~11% of 1 s liveness probes timed out (15-25 per 30 min vs 1-2 before).
-        # Same fix as sso: request unchanged, the limit only allows bursting.
-        cpu: 500m
+        # No CPU limit (null deletes the chart's 100m default). Since Talos 1.14
+        # (kernel 6.18) the limit throttled admin's bursty .NET GC threads even at
+        # 500m (25% of periods at ~34m average use), so 1 s liveness probes timed
+        # out: 15-25 per 30 min at 100m, still ~2 per 10 min at 500m (#163).
+        # The request (50m) still sets its scheduling share.
+        cpu: null
         memory: 128Mi
       requests:
         cpu: 50m
