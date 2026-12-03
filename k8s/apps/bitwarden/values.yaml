@@ -81,7 +81,11 @@ component:
   sso:
     resources:
       limits:
-        cpu: 100m
+        # 100m starved .NET/IdentityServer startup (79-93% CFS throttled), so the
+        # first /alive took 12-31 s vs the chart's 1 s liveness timeout ->
+        # restart loop (2026-12-03, after the Talos 1.14 reschedule). Request
+        # unchanged; the limit only allows bursting during startup.
+        cpu: 500m
         memory: 128Mi
       requests:
         cpu: 50m
