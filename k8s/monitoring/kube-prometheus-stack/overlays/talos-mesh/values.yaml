@@ -161,3 +161,14 @@ kube-state-metrics:
   customLabels:
     app: kube-state-metrics
     env: production
+
+# Not scrapeable on this cluster (same as talos-cilium), so TargetDown and the
+# critical *Down alerts fired permanently and emailed: Cilium replaces
+# kube-proxy (kubeProxyReplacement), and Talos binds kube-controller-manager
+# and kube-scheduler to localhost.
+kubeProxy:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
