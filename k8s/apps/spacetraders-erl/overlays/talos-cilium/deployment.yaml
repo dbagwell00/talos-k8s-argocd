@@ -343,6 +343,10 @@ spec:
         # docs/failures/2026-10-19-ab-baseline-missed-live-policies.md).
         - name: ST_POLICY_TB1_GATE_FLOOR
           value: "off"
+        # 2026-12-06 reset (user): minist's burst-closeout trigger (spacetraders-erlang#553). Sim A/B, 10 worlds x 3 seeds:
+        # gate -0.91 h [-1.65,-0.23] 8/10, confirmed on fresh seeds -0.80 h [-1.57,-0.08] 9/10; credits@h36 unchanged.
+        - name: ST_POLICY_RUSH_WALK
+          value: "on"
         # Unlike the Python agent, this one is genuinely parallel: the BEAM
         # runs the planner and every worker across all schedulers. So a CPU
         # limit here would actually bite, where on the Python pod it was
