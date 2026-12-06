@@ -347,18 +347,10 @@ spec:
         # gate -0.91 h [-1.65,-0.23] 8/10, confirmed on fresh seeds -0.80 h [-1.57,-0.08] 9/10; credits@h36 unchanged.
         - name: ST_POLICY_RUSH_WALK
           value: "on"
+        - name: ST_POLICY_BEAM_DISCOVERY_ONLY
+          value: "on"   # 2026-12-06 ~9:15 AM PST (user): GOB runs exactly as BW
         - name: ST_POLICY_MINIST_GATE
-          value: "on"   # 2026-12-06 reset (user, 12-05 11 PM PST): GOB = our gate play + minist's repair piece only; BW = full minist
-        - name: ST_MINIST_BOOK
-          value: "off"
-        - name: ST_MINIST_GATE
-          value: "on"   # 2026-12-06 ~9 AM PST (user): paced FAB_MATS + frigate cargo swap on GOB
-        - name: ST_MINIST_TRADE
-          value: "off"
-        - name: ST_MINIST_WATCH
-          value: "off"
-        - name: ST_MINIST_SWAP
-          value: "on"   # 2026-12-06 ~9 AM PST (user): paced FAB_MATS + frigate cargo swap on GOB
+          value: "on"   # 2026-12-06 ~9:15 AM PST (user): GOB runs exactly as BW -- full minist (all pieces on)
         # Unlike the Python agent, this one is genuinely parallel: the BEAM
         # runs the planner and every worker across all schedulers. So a CPU
         # limit here would actually bite, where on the Python pod it was
