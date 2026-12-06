@@ -352,13 +352,13 @@ spec:
         - name: ST_MINIST_BOOK
           value: "off"
         - name: ST_MINIST_GATE
-          value: "off"
+          value: "on"   # 2026-12-06 ~9 AM PST (user): paced FAB_MATS + frigate cargo swap on GOB
         - name: ST_MINIST_TRADE
           value: "off"
         - name: ST_MINIST_WATCH
           value: "off"
         - name: ST_MINIST_SWAP
-          value: "off"
+          value: "on"   # 2026-12-06 ~9 AM PST (user): paced FAB_MATS + frigate cargo swap on GOB
         # Unlike the Python agent, this one is genuinely parallel: the BEAM
         # runs the planner and every worker across all schedulers. So a CPU
         # limit here would actually bite, where on the Python pod it was
