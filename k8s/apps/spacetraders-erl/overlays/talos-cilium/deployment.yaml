@@ -347,6 +347,8 @@ spec:
         # gate -0.91 h [-1.65,-0.23] 8/10, confirmed on fresh seeds -0.80 h [-1.57,-0.08] 9/10; credits@h36 unchanged.
         - name: ST_POLICY_RUSH_WALK
           value: "on"
+        - name: ST_POLICY_MINIST_GATE
+          value: "on"   # 2026-12-06 reset (user, 12-05 PM PST): minist gate play on BOTH agents -- whater's live minist gated h16.7
         # Unlike the Python agent, this one is genuinely parallel: the BEAM
         # runs the planner and every worker across all schedulers. So a CPU
         # limit here would actually bite, where on the Python pod it was
