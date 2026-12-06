@@ -349,6 +349,8 @@ spec:
           value: "on"
         - name: ST_POLICY_BEAM_DISCOVERY_ONLY
           value: "on"   # 2026-12-06 ~9:15 AM PST (user): GOB runs exactly as BW
+        - name: ST_POLICY_TRAIT_FILTER
+          value: "on"   # 2026-12-06 ~12:10 PM PST (user): ?traits= maps uncharted yards/markets via the shared crawl; yard-first charting (spacetraders-erlang #557)
         - name: ST_POLICY_MINIST_GATE
           value: "on"   # 2026-12-06 ~9:15 AM PST (user): GOB runs exactly as BW -- full minist (all pieces on)
         # Unlike the Python agent, this one is genuinely parallel: the BEAM
