@@ -49,6 +49,18 @@ spec:
               name: spacetraders-federation
               key: UI_USERS
               optional: true
+        # Pull peers (spacetraders-erlang st_fed_sync, protocol v1): whater's feed (publisher UWOT).
+        # FED_<NAME>_AUTH is "user:password" for HIS Caddy, kept in Vault spacetraders/federation.
+        - name: FED_PEERS
+          value: "WHATER"
+        - name: FED_WHATER_URL
+          value: "https://foo.lerp.com"
+        - name: FED_WHATER_AUTH
+          valueFrom:
+            secretKeyRef:
+              name: spacetraders-federation
+              key: FED_WHATER_AUTH
+              optional: true
         - name: ST_FED_AGENTS
           # GOBBLICIDE5 (2026-10-20), GOBBLICIDE6 (2026-10-21) and GOBBLICIDE7 (2026-10-23 -> 10-24), mid-week fresh
           # agents, run in GOBBLICIDE's pod, so all four names reach it. Drop 5, 6 and 7 after 10-25.
