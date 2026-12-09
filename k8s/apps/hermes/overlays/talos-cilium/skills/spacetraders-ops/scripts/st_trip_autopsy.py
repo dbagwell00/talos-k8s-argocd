@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""SpaceTraders trip autopsy: why our worst hauler rounds paid so little per API call.
+
+Each agent publishes its cargo episodes (spacetraders-erlang `st_trips`,
+`/live/trips`): one ship from empty hold to empty hold, with every order it
+finished and every lot it bought or sold, net of antimatter and fuel, and the
+API calls its orders made. The agent ranks them and tags the patterns it
+already knows (sell_collapse, empty_leg, plan_miss, ...). This script takes
+the worst ones it has not judged before, asks the local Qwen for the single
+best reason from a FIXED list, keeps every verdict, and prints a digest:
+credits lost by reason, the agent's own tags, and any pattern the model named
+that is not on the list (those are the ones to turn into agent tags next).
+
+  st_trip_autopsy.py check   judge new worst episodes, print the daily digest
+                             (installed as st_trip_autopsy_check.py for cron)
+  st_trip_autopsy.py report  the digest over the last 24 h, no model calls
+  st_trip_autopsy.py week    the digest over the last 7 days, no model calls
+
+The model is called directly (OpenAI-compatible vLLM), one short request per
+episode, so it works from a script-only (`--no-agent`) cron job. With Qwen
+down the job still prints the agents' own numbers and tags.
+"""
+import json
+import os
+import sys
+import time
+import urllib.request
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+
+BASE = os.environ.get("ST_BASE", "http://st-readonly.hermes.svc.cluster.local:8080")
+QWEN = os.environ.get("QWEN_BASE", "http://192.168.1.55:8080/v1")
+HOME = os.environ.get("HERMES_HOME", "/opt/data")
+DIR = os.path.join(HOME, "cron", "trip-autopsy")
+VERDICTS = os.path.join(DIR, "verdicts.jsonl")
+AGENTS = {"erl": "GOBBLICIDE", "bw": "BLOODWATTLE"}
+PER_AGENT = int(os.environ.get("AUTOPSY_N", "40"))
+BUDGET_S = int(os.environ.get("AUTOPSY_BUDGET_S", "900"))
+
+CATEGORIES = {
+    "sold_into_dent": "sale lots walked the price down: later lots sold far under the first (our own impact)",
+    "bought_high": "purchase lots walked the price up, eating the margin",
+    "plan_miss": "realized far under the predicted (+N) while lot prices look flat: the quote the plan used was stale or wrong",
+    "failed_order": "an order failed (error shown) and the cargo was stranded, re-planned or disposed of",
+    "empty_leg": "repositions, jumps and/or price reads BEFORE the first purchase: calls, time and antimatter spent with an empty hold",
+    "ping_pong": "the ship went back through systems or waypoints it had just left (A -> B -> A) or re-did the same order, without trading in between",
+    "antimatter": "jumps flown WITH cargo aboard (after the first purchase) ate most of the margin; jumps before the first purchase are empty_leg or ping_pong",
+    "thin_by_design": "the plan itself predicted a small profit for the calls and time it costs; the planner accepted a thin trip",
+    "other": "none of the above: name the pattern in `note`",
+}
+
+SYSTEM = (
+    "You audit one cargo hauler's episode in a space-trading game. An episode runs from the moment the hold "
+    "was last empty, through purchases, until the hold is empty again; it includes every order the ship "
+    "finished in that span (repositions, price reads, trades) and every lot it bought or sold. The episode "
+    "did badly: low or negative credits per API call. Say WHY, choosing the single best category, using only "
+    "the facts given. Categories:\n" + "\n".join(f"- {k}: {v}" for k, v in CATEGORIES.items()) +
+    "\nReply with JSON only: {\"category\": <one key>, \"secondary\": <key or null>, \"confidence\": <0-1>, "
+    "\"evidence\": <one sentence quoting the numbers that show it>, \"note\": <short phrase naming a pattern "
+    "not in the list, or null>}"
+)
+
+
+def get(url, timeout=60):
+    with urllib.request.urlopen(url, timeout=timeout) as r:
+        return json.load(r)
+
+
+def hms(ms):
+    return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%H:%M:%S")
+
+
+def story(e):
+    per = "call" if e.get("calls") is not None else "order step"
+    n = e["calls"] if e.get("calls") is not None else e.get("steps", 0)
+    lines = [f"ship {e['ship']}  net {e['net']:+,} credits  {n} {per}s  (net/{per} {e['net'] // max(1, n):+,})",
+             f"revenue {e['rev']:,}  cost {e['cost']:,}  antimatter {e['antimatter']:,} ({e['jumps']} jumps)  "
+             f"fuel {e['fuel']:,}",
+             f"span {hms(e['t_start'])} -> {hms(e['t_end'])} UTC ({(e['t_end'] - e['t_start']) // 60000} min)",
+             f"agent tags: {', '.join(e.get('tags', [])) or 'none'}", "",
+             "timeline (orders as logged when they ended; lots as they happened):"]
+    ev = []
+    for o in e.get("orders", []):
+        extra = f", {o['error']}" if o.get("error") else ""
+        calls = f"; {o['calls']} calls" if o.get("calls") is not None else ""
+        ev.append((o["t"], "ORDER", f"{o['label']}  [{o['outcome']}{extra}; {o['steps']} steps{calls}]"))
+    for lot in e.get("lots", []):
+        if lot["kind"] == "jump":
+            ev.append((lot["t"], "  jump", f"-> {lot['waypoint']}  cost {lot['price']:,}"))
+        else:
+            ev.append((lot["t"], f"  {lot['kind']}", f"{lot['good']} x{lot['units']} @ {lot['price']:,} at {lot['waypoint']}"))
+    ev.sort(key=lambda x: x[0])
+    # A long round stays readable: its first and last 60 lines carry the story.
+    rows = [f"{hms(t)} {k} {d}" for t, k, d in ev]
+    if len(rows) > 120:
+        rows = rows[:60] + [f"... {len(rows) - 120} lines ..."] + rows[-60:]
+    return "\n".join(lines + rows)
+
+
+def ask(text, model):
+    body = {"model": model, "temperature": 0.1, "max_tokens": 600,
+            "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}],
+            "response_format": {"type": "json_object"},
+            "chat_template_kwargs": {"enable_thinking": False}}
+    req = urllib.request.Request(QWEN + "/chat/completions", json.dumps(body).encode(),
+                                 {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=180) as r:
+        out = json.load(r)
+    v = json.loads(out["choices"][0]["message"]["content"])
+    if v.get("category") not in CATEGORIES:
+        v = {**v, "note": v.get("note") or f"model said {v.get('category')!r}", "category": "other"}
+    return v
+
+
+def load(since_s):
+    out = []
+    try:
+        with open(VERDICTS) as fh:
+            for line in fh:
+                try:
+                    v = json.loads(line)
+                except ValueError:
+                    continue
+                if v.get("judged", 0) >= since_s:
+                    out.append(v)
+    except FileNotFoundError:
+        pass
+    return out
+
+
+def judge(docs):
+    """Ask the model about every worst episode not judged before. Returns how many, or an error."""
+    seen = {(v["agent"], v["ship"], v["t_end"]) for v in load(time.time() - 8 * 86400)}
+    try:
+        model = get(QWEN + "/models", timeout=15)["data"][0]["id"]
+    except Exception as e:
+        return 0, f"Qwen unreachable ({type(e).__name__}); agent tags only"
+    os.makedirs(DIR, exist_ok=True)
+    n, t0 = 0, time.time()
+    with open(VERDICTS, "a") as fh:
+        for agent, d in docs.items():
+            for e in d.get("worst", [])[:PER_AGENT]:
+                key = (agent, e["ship"], e["t_end"])
+                if key in seen:
+                    continue
+                if time.time() - t0 > BUDGET_S:
+                    return n, f"stopped at the {BUDGET_S}s budget"
+                try:
+                    v = ask(story(e), model)
+                except Exception as ex:
+                    v = {"category": "error", "note": f"{type(ex).__name__}"}
+                fh.write(json.dumps({"agent": agent, "ship": e["ship"], "t_end": e["t_end"],
+                                     "net": e["net"], "calls": e.get("calls"), "steps": e.get("steps"),
+                                     "tags": e.get("tags", []), "judged": time.time(), **v}) + "\n")
+                fh.flush()
+                n += 1
+    return n, None
+
+
+def fetch():
+    docs, down = {}, []
+    for prefix, name in AGENTS.items():
+        try:
+            docs[prefix] = get(f"{BASE}/{prefix}/live/trips", timeout=90)
+        except Exception as e:
+            down.append(f"{name}: no answer ({type(e).__name__})")
+    return docs, down
+
+
+def m(x):
+    return f"{x / 1e6:+.2f}M" if abs(x) >= 1e5 else f"{x / 1e3:+.0f}k"
+
+
+def digest(docs, down, days, note=None):
+    since = time.time() - days * 86400
+    verdicts = load(since)
+    span = "24 h" if days == 1 else f"{days} days"
+    out = [f"🔬 Trip autopsy, {datetime.now().astimezone().strftime('%a %-I:%M %p %Z')} (last {span})"]
+    for prefix, d in docs.items():
+        s = d.get("summary", {})
+        q = s.get("rate_q", {})
+        out.append(f"\n{d.get('agent', AGENTS[prefix])}: {s.get('episodes', 0)} rounds, net {m(s.get('net', 0))}, "
+                   f"{s.get('losers', 0)} losers {m(s.get('lost', 0))}; net/{'call' if s.get('per') == 'calls' else 'order step'} "
+                   f"p5 {q.get('p5')} · p25 {q.get('p25')} · p50 {q.get('p50')}")
+        tags = sorted(((k, v) for k, v in d.get("tags", {}).items() if k != "loss"), key=lambda kv: kv[1]["n"], reverse=True)
+        if tags:
+            out.append("  agent tags: " + ", ".join(f"{k} {v['n']}" for k, v in tags[:6]))
+        mine = [v for v in verdicts if v.get("agent") == prefix and v.get("category") != "error"]
+        if mine:
+            by = defaultdict(lambda: [0, 0])
+            for v in mine:
+                by[v["category"]][0] += 1
+                by[v["category"]][1] += v["net"]
+            ranked = sorted(by.items(), key=lambda kv: kv[1][1])
+            out.append(f"  Qwen on {len(mine)} worst: " + ", ".join(f"{k} {n} ({m(net)})" for k, (n, net) in ranked[:6]))
+            worst = min(mine, key=lambda v: v["net"])
+            out.append(f"  worst: {worst['ship']} {m(worst['net'])}, {worst['category']}: {worst.get('evidence', '')[:220]}")
+    notes = Counter(v["note"].strip().lower()[:80] for v in verdicts if v.get("note"))
+    if notes:
+        out.append("\nNot on the list (candidates for agent tags):")
+        out += [f"  • {k}" + (f" ×{n}" if n > 1 else "") for k, n in notes.most_common(5)]
+    if note:
+        out.append(f"\n({note})")
+    out += [f"🔴 {x}" for x in down]
+    print("\n".join(out))
+
+
+if __name__ == "__main__":
+    base = os.path.basename(sys.argv[0])
+    mode = sys.argv[1] if len(sys.argv) > 1 else ("check" if "check" in base else "report")
+    docs, down = fetch()
+    if mode == "check":
+        n, err = judge(docs)
+        digest(docs, down, 1, err or f"{n} new rounds judged")
+    elif mode == "week":
+        digest(docs, down, 7)
+    else:
+        digest(docs, down, 1)

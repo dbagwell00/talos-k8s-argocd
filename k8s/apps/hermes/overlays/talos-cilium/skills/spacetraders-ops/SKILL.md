@@ -55,6 +55,23 @@ deciding), `never_read` (markets nobody has priced), `repeated_failure` (an
 order loop), `thin_trades` and `margin_collapse` (trade drying up),
 `gate_starved`, `idle_haulers`, `typeless_listings`, `recorder`, `db_down`.
 
+## Trip autopsy (credits per API call)
+
+```
+python3 /opt/data/skills/spacetraders/spacetraders-ops/scripts/st_trip_autopsy.py report   # last 24 h
+python3 /opt/data/skills/spacetraders/spacetraders-ops/scripts/st_trip_autopsy.py week     # last 7 days
+```
+
+Both agents split their haulers' work into cargo rounds (empty hold to empty
+hold) and rank them by net credits per API call (`/live/trips`). A nightly job
+(`st-trip-autopsy`) has the model sort the worst rounds into one reason each:
+`sold_into_dent`, `bought_high`, `plan_miss`, `failed_order`, `empty_leg`,
+`ping_pong`, `antimatter`, `thin_by_design`, `other`. Use it for "where are
+we wasting calls", "why was that trip bad", "what is costing us money". The
+report reads stored verdicts and never calls the model. The "Not on the list"
+lines are patterns the model named that no category covers: those are the
+interesting ones.
+
 ## How to answer
 
 - Run `summary` first for any "how are we doing" question; only drill down if asked.
