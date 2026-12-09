@@ -29,7 +29,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
 BASE = os.environ.get("ST_BASE", "http://st-readonly.hermes.svc.cluster.local:8080")
-QWEN = os.environ.get("QWEN_BASE", "http://192.168.1.55:8080/v1")
+QWEN = os.environ.get("QWEN_BASE", "http://192.168.1.55:18020/v1")
 HOME = os.environ.get("HERMES_HOME", "/opt/data")
 DIR = os.path.join(HOME, "cron", "trip-autopsy")
 VERDICTS = os.path.join(DIR, "verdicts.jsonl")
