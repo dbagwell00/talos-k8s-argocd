@@ -141,6 +141,18 @@ data:
           proxy_pass http://$up/live/$ep;
         }
 
+        # One ship, console view (st_console /live/ship/<SHIP>): ship symbols only.
+        location ~ "^/erl/live/ship/(?<erl_sship>GOBBLICIDE-[A-Z0-9]{1,8})$" {
+          set $ship $erl_sship;
+          set $up spacetraders-erl-web.spacetraders-erl.svc.cluster.local;
+          proxy_pass http://$up/live/ship/$ship;
+        }
+        location ~ "^/bw/live/ship/(?<bw_sship>BLOODWATTLE-[A-Z0-9]{1,8})$" {
+          set $ship $bw_sship;
+          set $up spacetraders-bw-web.spacetraders-bw.svc.cluster.local;
+          proxy_pass http://$up/live/ship/$ship;
+        }
+
         # One ship's rounds (st_trips /live/trip/<SHIP>): ship symbols only.
         location ~ "^/erl/live/trip/(?<erl_ship>GOBBLICIDE-[A-Z0-9]{1,8})$" {
           set $ship $erl_ship;

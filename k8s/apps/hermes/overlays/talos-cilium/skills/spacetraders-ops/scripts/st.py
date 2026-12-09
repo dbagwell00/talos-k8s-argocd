@@ -225,6 +225,217 @@ def raw(path):
     print(s[:6000] + ("\n... (truncated)" if len(s) > 6000 else ""))
 
 
+# ── the operator console: one ship, one system, the fleet, the rivals ─────────
+
+AGENT_OF = {"GOBBLICIDE": "erl", "BLOODWATTLE": "bw"}
+
+
+def hhmmss(ms):
+    s = max(0, int(ms) // 1000)
+    return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}"
+
+
+def short(ms):
+    s = int(ms or 0) // 1000
+    if s >= 3600: return f"{s // 3600}h{s % 3600 // 60:02d}m"
+    if s >= 60: return f"{s // 60}m{s % 60:02d}s"
+    return f"{s}s" if s else f"{int(ms or 0)}ms"
+
+
+def clock(ms):
+    return datetime.fromtimestamp(ms / 1000, TZ).strftime("%-I:%M %p %Z")
+
+
+def agent_of(sym):
+    p = AGENT_OF.get(sym.upper().split("-")[0])
+    if not p:
+        raise SystemExit(f"{sym}: not one of our ships (GOBBLICIDE-*, BLOODWATTLE-*)")
+    return p
+
+
+def pretty_step(s):
+    """`{jump,<<"X1-A-B">>}` (the agent's raw term) -> `jump X1-A-B`."""
+    import re
+    m = re.match(r'^\{(\w+),(.*)\}$', s or "")
+    if not m:
+        return s
+    return m.group(1) + " " + " ".join(re.findall(r'<<"([^"]*)">>', m.group(2)) or [m.group(2)])
+
+
+def step_line(st):
+    bits = [pretty_step(st.get("s", "?"))]
+    if st.get("state") == "done":
+        bits.append(short(st.get("ms")))
+        if st.get("q", 0) >= 1000: bits.append(f"(queued {short(st['q'])})")
+        if st.get("w"): bits.append(f"then {'flight' if st.get('mode') else 'wait'} {short(st['w'])}")
+        if st.get("mode"): bits.append(st["mode"])
+        if st.get("fuel"): bits.append(f"fuel {st['fuel']}")
+        if st.get("gap", 0) >= 5000: bits.append(f"[idle {short(st['gap'])} before]")
+        if st.get("o") not in (None, "ok", "defer"): bits.append(f"<{st['o']}>")
+    return "  ".join(bits)
+
+
+def cmd_ship(args):
+    sym = args.ship.upper()
+    p = agent_of(sym)
+    d = get(f"/{p}/live/ship/{sym}")
+    now = d.get("now") or time.time() * 1000
+    hull = d.get("hull") or {}
+    print(f"=== {sym} ({d.get('role', '?').upper()}/{d.get('frame', '?')}) | claim: {d.get('claim')} | {d.get('phase')} ===")
+    print(f" Loc: {d.get('waypoint')} ({d.get('status')})  system {d.get('system')}  speed {hull.get('speed')} {hull.get('flight_mode', '')}")
+    w = d.get("waiting")
+    wait = f" [{w['on']}: {hhmmss(w['ms'])}, until {clock(w['until'])}]" if w else ""
+    print(f" Fuel: {d.get('fuel')}/{d.get('fuel_capacity')} | Cargo: {d.get('cargo')}/{d.get('cargo_capacity')}{wait}")
+    o = d.get("order")
+    if not o:
+        print(" Job: none (idle)")
+    else:
+        head = f" Job: {o.get('label')} [{o.get('class')}]"
+        extra = []
+        if d.get("order_started"): extra.append(f"started {clock(d['order_started'])}")
+        if d.get("order_pred_s"): extra.append(f"predicted {short(d['order_pred_s'] * 1000)}")
+        if d.get("order_eta"):
+            late = now - d["order_eta"]
+            extra.append(f"ETA {clock(d['order_eta'])}" + (f" ({short(late)} late)" if late > 60000 else ""))
+        print(head + (f"  ({', '.join(extra)})" if extra else ""))
+        job = d.get("job") or {}
+        if job.get("untimed_done"):
+            print(f"   ✓ {job['untimed_done']} earlier step(s), not timed")
+        for st in job.get("steps", []):
+            mark = {"done": "✓", "current": "▶", "todo": "·"}.get(st.get("state"), " ")
+            line = step_line(st)
+            if st.get("state") == "current" and w:
+                line += f"   [WAITING {w['on']} {hhmmss(w['ms'])}]"
+            print(f"   {mark} {line}")
+        inj = {k: v for k, v in (o.get("injections") or {}).items() if v}
+        if inj: print(f"   recovery steps injected: {inj}")
+    cost = d.get("cargo_cost") or []
+    if cost:
+        print(" Cargo:")
+        for g in cost:
+            if g.get("avg_paid") is not None:
+                unpriced = g["units"] - g.get("priced_units", 0)
+                tail = f" (+{unpriced} unpriced)" if unpriced > 0 else ""
+                print(f"   {g['good']}: {g['units']} @ {g['avg_paid']:,}cr = {g['cost']:,}cr{tail}")
+            else:
+                print(f"   {g['good']}: {g['units']} (no purchase in 12 h)")
+    for k, v in (d.get("conditions") or {}).items():
+        if v.get("message") and v.get("status") == "false" and k != "order_failed":
+            print(f" {k}: {v['message']}")
+
+
+def ships_of(p):
+    return get(f"/{p}/live/ships", timeout=120).get("ships", [])
+
+
+def agents_arg(a):
+    return [a] if a in ("erl", "bw") else ["erl", "bw"]
+
+
+def cmd_system(args):
+    sys_ = args.system.upper()
+    for p in agents_arg(args.agent):
+        here = [s for s in ships_of(p) if s.get("system") == sys_]
+        name = {"erl": "GOBBLICIDE", "bw": "BLOODWATTLE"}[p]
+        print(f"=== {name} in {sys_} ({len(here)} ships) ===")
+        now = time.time() * 1000
+        for s in sorted(here, key=lambda s: (s.get("role") != "hauler", s.get("symbol"))):
+            o = s.get("order") or {}
+            rem = o.get("remaining") or []
+            cur = f" ▶ {pretty_step(rem[0])}" if rem else ""
+            t = ""
+            if s.get("arrival_ms", 0) > now: t = f" [transit {hhmmss(s['arrival_ms'] - now)}]"
+            elif s.get("cooldown_ms", 0) > now: t = f" [cooldown {hhmmss(s['cooldown_ms'] - now)}]"
+            print(f" {s['symbol']} ({s.get('role')}/{s.get('frame', '').replace('FRAME_', '')}) {s.get('waypoint')} {s.get('status')}"
+                  f" | fuel {s.get('fuel')}/{s.get('fuel_capacity')} cargo {s.get('cargo')}/{s.get('cargo_capacity')}{t}")
+            if o:
+                print(f"    {o.get('label', '')[:90]}  ({o.get('done', 0)}/{o.get('done', 0) + len(rem)}){cur}")
+
+
+def table(rows, head):
+    w = [max(len(str(h)), *(len(str(r[i])) for r in rows)) if rows else len(str(h)) for i, h in enumerate(head)]
+    print("  ".join(str(h).ljust(w[i]) for i, h in enumerate(head)))
+    print("  ".join("-" * w[i] for i in range(len(head))))
+    for r in rows:
+        print("  ".join(str(x).ljust(w[i]) for i, x in enumerate(r)))
+
+
+def cmd_fleet(args):
+    from collections import Counter
+    for p in agents_arg(args.agent):
+        ships = ships_of(p)
+        now = time.time() * 1000
+        name = {"erl": "GOBBLICIDE", "bw": "BLOODWATTLE"}[p]
+        idle = lambda s: not s.get("order")
+        transit = lambda s: s.get("status") == "IN_TRANSIT"
+        cool = lambda s: s.get("cooldown_ms", 0) > now
+        roles = Counter(s.get("role") for s in ships)
+        nav = Counter(s.get("status") for s in ships)
+        print(f"\n{name} fleet: {len(ships)} ship(s)")
+        print("Roles: " + " | ".join(f"{n} {r}s" for r, n in roles.most_common()))
+        print("Nav status: " + " ".join(f"{k} {v}" for k, v in nav.most_common()))
+        idles = Counter(s.get("role") for s in ships if idle(s))
+        print("Idle (no order): " + (", ".join(f"{v} {k}" for k, v in idles.most_common()) or "none"))
+        rows = []
+        frames = Counter(s.get("frame") for s in ships)
+        for f, n in frames.most_common():
+            fs = [s for s in ships if s.get("frame") == f]
+            rows.append([f, n, f"{100 * n / len(ships):.1f}%", sum(map(transit, fs)), sum(map(cool, fs)), sum(map(idle, fs)),
+                         sum(s.get("cargo", 0) for s in fs)])
+        print()
+        table(rows, ["frame", "count", "share", "transit", "cooldown", "idle", "cargo"])
+        print()
+        claims = Counter(s.get("claim") for s in ships)
+        table([[k, v, f"{100 * v / len(ships):.1f}%"] for k, v in claims.most_common()], ["claim (owner)", "count", "share"])
+        classes = Counter((s.get("order") or {}).get("class") for s in ships if s.get("order"))
+        if classes:
+            print("\nOrders running: " + ", ".join(f"{v} {k}" for k, v in classes.most_common()))
+
+
+def k(n):
+    if n is None: return "?"
+    a = abs(n)
+    if a >= 1e9: return f"{n / 1e9:.1f}B"
+    if a >= 1e6: return f"{n / 1e6:.1f}M"
+    if a >= 1e3: return f"{n / 1e3:.1f}K"
+    return f"{n:.0f}"
+
+
+def sk(n):
+    return "?" if n is None else ("+" if n > 0 else "") + k(n)
+
+
+def cmd_rivals(args):
+    d = None
+    for p in ("bw", "erl"):
+        d = try_get(f"/{p}/live/rivals")
+        if d.get("agents"):
+            break
+    if not d or not d.get("agents"):
+        raise SystemExit(f"rival board unavailable: {d.get('error') or d.get('_error') if d else 'no answer'}")
+    rows = []
+    def gate_pct(a):
+        g = a.get("gate") or {}
+        return (g.get("fulfilled") or 0) / g["required"] if g.get("required") else (1.0 if g.get("complete") else -1)
+    ags = d["agents"]
+    if args.by == "gate": ags = sorted(ags, key=lambda a: -gate_pct(a))
+    for i, a in enumerate(ags[:args.n], 1):
+        g = a.get("gate") or {}
+        gate = (f"{g.get('fulfilled', 0):,}/{g['required']:,}/{100 * gate_pct(a):.0f}%" if g.get("required")
+                else ("built" if g.get("complete") else "?"))
+        cr, sh = a.get("credits"), a.get("ships") or 0
+        d1 = None if a.get("credits_1h") is None else cr - a["credits_1h"]
+        s1 = None if a.get("ships_1h") is None else sh - a["ships_1h"]
+        d24 = None if a.get("credits_24h") is None else (cr - a["credits_24h"]) / 24
+        ours = " *" if a["agent"] in ("GOBBLICIDE", "BLOODWATTLE") else ""
+        rows.append([a.get("rank", i), a["agent"][:14] + ours, k(cr), sh, gate, k(cr / sh) if sh else "?",
+                     sk(d1), "?" if s1 is None else f"{s1:+d}", sk(d24)])
+    print(f"Rivals, reset {d.get('reset')}, {'by gate progress' if args.by == 'gate' else 'most credits'}"
+          + (f", board at {clock(d['last'])}" if d.get("last") else ""))
+    table(rows, ["#", "Agent", "Credits", "Ships", "Gate", "Cr/ship", "Net C 1h", "S 1h", "Net C/h 24h"])
+    print("Rates: net credit-balance change (purchases included). * = ours.")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -239,6 +450,20 @@ def main():
     p.add_argument("--grep", default="")
     p.add_argument("--limit", type=int, default=100)
     p.set_defaults(fn=cmd_logs)
+    p = sub.add_parser("ship")
+    p.add_argument("ship")
+    p.set_defaults(fn=cmd_ship)
+    p = sub.add_parser("system")
+    p.add_argument("system")
+    p.add_argument("agent", nargs="?", default="")
+    p.set_defaults(fn=cmd_system)
+    p = sub.add_parser("fleet")
+    p.add_argument("agent", nargs="?", default="")
+    p.set_defaults(fn=cmd_fleet)
+    p = sub.add_parser("rivals")
+    p.add_argument("--by", choices=["credits", "gate"], default="credits")
+    p.add_argument("-n", type=int, default=30)
+    p.set_defaults(fn=cmd_rivals)
     p = sub.add_parser("erl")
     p.add_argument("view")
     p.set_defaults(fn=lambda a: raw(f"/erl/live/{a.view}"))

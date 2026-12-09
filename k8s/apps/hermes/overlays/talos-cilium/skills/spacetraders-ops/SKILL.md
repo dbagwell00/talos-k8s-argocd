@@ -35,6 +35,10 @@ python3 /opt/data/skills/spacetraders/spacetraders-ops/scripts/st.py <command>
 | `pnl py` | Python agent's net credit change over 1h / 6h / 24h / 7d. |
 | `leaderboard` | Top agents by credits and by charts, where ours would rank, next server reset. |
 | `logs erl\|py [--minutes N] [--grep TOKEN] [--limit N]` | Recent log lines, newest last. `--grep` takes one token of letters, digits, `._:-` (no spaces), e.g. a ship symbol, `ERROR`, `WARNING`. Defaults: 15 minutes, 100 lines; max 500 lines. |
+| `ship GOBBLICIDE-1D6` | **One ship, console view:** location, nav status, fuel, cargo with what it paid, its current job step by step (done steps timed, ▶ the current one, what it is waiting on and for how long), predicted end vs now. Works for GOBBLICIDE-* and BLOODWATTLE-*. |
+| `system X1-AB12 [erl\|bw]` | Our ships in one system: each one's location, status, fuel, cargo, order and current step. |
+| `fleet [erl\|bw]` | Fleet status: roles, nav status, idle ships (no order), a table by frame (count, in transit, on cooldown, idle, cargo), ships by claim (who owns them), orders running. |
+| `rivals [--by gate] [-n 30]` | Competitors board for this reset (our own leaderboard collection): credits, ships, gate progress, credits per ship, net credit change over the last hour and per hour over 24 h. |
 | `erl <view>` | One raw Erlang dashboard view, truncated. Useful views: `state`, `clock`, `pnl`, `capital`, `budget`, `limiter`, `contracts`, `ticks`, `gate`, `charting`, `intent`. Avoid `all`, `universe`, `markets`, `ships`: they are huge. |
 | `py <path>` | One raw Python-agent view, truncated: `api/limiter`, `api/mining/groups`, `api/fleet/halts`, `api/fleet/competitors`, `api/probe-circuits`, `api/market-freshness`, `api/config`, `healthz`. |
 
@@ -89,6 +93,9 @@ interesting ones.
 ## How to answer
 
 - Run `summary` first for any "how are we doing" question; only drill down if asked.
+- "What is SHIP doing", "where is SHIP", "why is SHIP stuck" -> `ship SHIP`; then `st_trip_autopsy.py show SHIP` for its recent rounds.
+- "How many haulers are idle", "fleet status" -> `fleet`; "who is beating us", "competitors" -> `rivals`.
+- Console output is already formatted: show it as a code block, trimmed to what was asked.
 - Report credits with thousands separators and say whether P&L is up or down.
 - Erlang `net` includes capital spending (hulls); `operating` excludes it — mention both when hulls is large.
 - Python P&L is a credit delta: buying ships shows up as a loss.

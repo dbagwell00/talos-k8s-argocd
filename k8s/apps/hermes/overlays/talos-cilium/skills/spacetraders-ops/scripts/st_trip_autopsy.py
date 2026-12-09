@@ -99,7 +99,7 @@ def story(e):
         ev.append((o["t"], "ORDER", f"{o['label']}  [{o['outcome']}{extra}; {o['steps']} steps{calls}{took}]"))
         # The order's steps, timed (st_steps trace): listed under the ORDER line, which is logged when it ENDS.
         for i, st in enumerate(o.get("trace") or []):
-            bits = [f"{st.get('s', '?')}", f"{dur(st.get('ms', 0))}"]
+            bits = [pretty_step(st.get("s", "?")), f"{dur(st.get('ms', 0))}"]
             if st.get("w"): bits.append(f"then {'flight' if st.get('mode') else 'wait'} {dur(st['w'])}")
             if st.get("mode"): bits.append(st["mode"])
             if st.get("fuel"): bits.append(f"fuel {st['fuel']}")
@@ -119,6 +119,15 @@ def story(e):
     if len(rows) > 200:
         rows = rows[:100] + [f"... {len(rows) - 200} lines ..."] + rows[-100:]
     return "\n".join(lines + rows)
+
+
+def pretty_step(s):
+    """`{jump,<<"X1-A-B">>}` (the agent's raw term) -> `jump X1-A-B`."""
+    import re
+    m = re.match(r'^\{(\w+),(.*)\}$', s or "")
+    if not m:
+        return s
+    return m.group(1) + " " + " ".join(re.findall(r'<<"([^"]*)">>', m.group(2)) or [m.group(2)])
 
 
 def dur(ms):
