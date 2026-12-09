@@ -15,6 +15,13 @@ that is not on the list (those are the ones to turn into agent tags next).
                              (installed as st_trip_autopsy_check.py for cron)
   st_trip_autopsy.py report  the digest over the last 24 h, no model calls
   st_trip_autopsy.py week    the digest over the last 7 days, no model calls
+  st_trip_autopsy.py time [erl|bw]        where the last 24 h of order time went
+                                          (flights, limiter queue, cooldowns, idle gaps)
+  st_trip_autopsy.py show SHIP [N]        one ship: its last N rounds (default 3) and
+                                          last orders, every step timed
+  st_trip_autopsy.py show worst [N] [erl|bw]   the N worst rounds (default 3)
+  st_trip_autopsy.py show TAG [N] [erl|bw]     the N worst rounds with that agent tag
+                                          (time_miss, drift, slow_wakes, empty_leg, ...)
 
 The model is called directly (OpenAI-compatible vLLM), one short request per
 episode, so it works from a script-only (`--no-agent`) cron job. With Qwen
@@ -92,10 +99,11 @@ def story(e):
         ev.append((o["t"], "ORDER", f"{o['label']}  [{o['outcome']}{extra}; {o['steps']} steps{calls}{took}]"))
         # The order's steps, timed (st_steps trace): listed under the ORDER line, which is logged when it ENDS.
         for i, st in enumerate(o.get("trace") or []):
-            bits = [f"{st.get('s', '?')}", f"{dur(st.get('ms', 0))}"]
+            bits = [pretty_step(st.get("s", "?")), f"{dur(st.get('ms', 0))}"]
             if st.get("w"): bits.append(f"then {'flight' if st.get('mode') else 'wait'} {dur(st['w'])}")
             if st.get("mode"): bits.append(st["mode"])
             if st.get("fuel"): bits.append(f"fuel {st['fuel']}")
+            if st.get("q", 0) >= 1000: bits.append(f"(queued {dur(st['q'])} for the rate limiter)")
             if st.get("gap", 0) >= 5000: bits.append(f"[{dur(st['gap'])} idle before]")
             if st.get("c"): bits.append(f"{st['c']} calls")
             if st.get("o") not in (None, "ok", "defer"): bits.append(st["o"])
@@ -111,6 +119,15 @@ def story(e):
     if len(rows) > 200:
         rows = rows[:100] + [f"... {len(rows) - 200} lines ..."] + rows[-100:]
     return "\n".join(lines + rows)
+
+
+def pretty_step(s):
+    """`{jump,<<"X1-A-B">>}` (the agent's raw term) -> `jump X1-A-B`."""
+    import re
+    m = re.match(r'^\{(\w+),(.*)\}$', s or "")
+    if not m:
+        return s
+    return m.group(1) + " " + " ".join(re.findall(r'<<"([^"]*)">>', m.group(2)) or [m.group(2)])
 
 
 def dur(ms):
@@ -228,9 +245,100 @@ def digest(docs, down, days, note=None):
     print("\n".join(out))
 
 
+def pick_agents(args):
+    named = [a for a in args if a in AGENTS]
+    return named or list(AGENTS)
+
+
+def time_report(args):
+    h = lambda ms: f"{ms / 3.6e6:,.1f} h"
+    for p in pick_agents(args):
+        try:
+            t = get(f"{BASE}/{p}/live/trip_time", timeout=90)
+        except Exception as e:
+            print(f"{AGENTS[p]}: no answer ({type(e).__name__})")
+            continue
+        tot = t.get("totals", {})
+        print(f"{AGENTS[p]}: where order time went, last {t.get('hours', 24)} h "
+              f"({t.get('traced', 0)} of {t.get('orders', 0)} orders have step timing)")
+        if not tot.get("n"):
+            print("  no step timing yet")
+            continue
+        own, q = tot["own_ms"], tot.get("queue_ms", 0)
+        allt = own + tot["flight_ms"] + tot["wait_ms"] + tot["gap_ms"]
+        pc = lambda x: f"{100 * x / max(1, allt):.0f} %"
+        print(f"  flying {h(tot['flight_ms'])} ({pc(tot['flight_ms'])}), queued for the rate limiter {h(q)} ({pc(q)}), "
+              f"step work {h(own - q)} ({pc(own - q)}), cooldowns/other waits {h(tot['wait_ms'])} ({pc(tot['wait_ms'])}), "
+              f"idle between steps {h(tot['gap_ms'])} ({pc(tot['gap_ms'])})")
+        print("  by step (count, median / p90 step time, queued, flying):")
+        steps = sorted(t.get("by_step", {}).items(),
+                       key=lambda kv: -(kv[1]["own_ms"] + kv[1]["flight_ms"] + kv[1]["wait_ms"] + kv[1]["gap_ms"]))
+        for k, v in steps[:10]:
+            print(f"    {k:16s} {v['n']:6,d}  {dur(v.get('own_p50_ms') or 0):>7s} / {dur(v.get('own_p90_ms') or 0):>7s}"
+                  f"  queued {h(v.get('queue_ms', 0))}  flying {h(v['flight_ms'])}  waits {h(v['wait_ms'])}")
+        print("  orders, actual vs the planner's predicted time (median / p90 ratio):")
+        for k, v in sorted(t.get("by_order", {}).items(), key=lambda kv: -kv[1]["n"])[:8]:
+            if v.get("with_pred"):
+                print(f"    {k:12s} {v['n']:6,d}  {v['ratio_p50']}x / {v['ratio_p90']}x  "
+                      f"over 2x: {v['over_2x']} of {v['with_pred']}")
+            else:
+                print(f"    {k:12s} {v['n']:6,d}  no prediction")
+        lw = [w for w in t.get("late_wakes", []) if w.get("gap_ms", 0) >= 5000][:5]
+        if lw:
+            print("  longest idle gaps:")
+            for w in lw:
+                print(f"    {w['ship']} {dur(w['gap_ms'])} before {w['step']}  ({w['order'][:60]})")
+
+
+def show(args):
+    if not args:
+        print("usage: show SHIP [N] | show worst [N] [erl|bw] | show TAG [N] [erl|bw]")
+        return
+    what = args[0]
+    n = next((int(a) for a in args[1:] if a.isdigit()), 3)
+    if what.upper().startswith(tuple(AGENTS.values())):
+        ship = what.upper()
+        p = next(k for k, v in AGENTS.items() if ship.startswith(v))
+        try:
+            d = get(f"{BASE}/{p}/live/trip/{ship}", timeout=90)
+        except Exception as e:
+            print(f"{ship}: no answer ({type(e).__name__})")
+            return
+        print(f"{ship}: {d.get('rounds_24h', 0)} finished rounds in 24 h, net {m(d.get('net_24h', 0))}")
+        for e in d.get("rounds", [])[:n]:
+            print("\n" + story(e))
+        lo = d.get("last_orders", [])
+        if lo:
+            print(f"\nlast {len(lo)} orders, newest first (the round in flight included):")
+            for o in lo:
+                took = f", took {dur(o['span_s'] * 1000)}" if o.get("span_s") is not None else ""
+                pred = f" vs predicted {dur(o['pred_s'] * 1000)}" if o.get("pred_s") else ""
+                print(f"  {hms(o['t'])} {o['label'][:80]}  [{o['outcome']}{took}{pred}]")
+        return
+    docs, down = fetch()
+    for x in down:
+        print(x)
+    rounds = []
+    for p in pick_agents(args):
+        for e in docs.get(p, {}).get("worst", []):
+            if what == "worst" or what in e.get("tags", []):
+                rounds.append(e)
+    rounds.sort(key=lambda e: e.get("rate", 0))
+    if not rounds:
+        print(f"no rounds among the worst 60 per agent match '{what}'")
+    for e in rounds[:n]:
+        print("\n" + story(e))
+
+
 if __name__ == "__main__":
     base = os.path.basename(sys.argv[0])
     mode = sys.argv[1] if len(sys.argv) > 1 else ("check" if "check" in base else "report")
+    if mode == "time":
+        time_report(sys.argv[2:])
+        sys.exit(0)
+    if mode == "show":
+        show(sys.argv[2:])
+        sys.exit(0)
     docs, down = fetch()
     if mode == "check":
         n, err = judge(docs)
