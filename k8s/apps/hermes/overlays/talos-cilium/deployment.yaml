@@ -25,6 +25,10 @@ spec:
     metadata:
       labels:
         app: hermes
+      annotations:
+        # hermes-config is not a hashed ConfigMap: changing this rolls the pod
+        # so the init container copies the new model settings.
+        hermes/model: qwen4-35b-a3b@192.168.1.55:18020
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
