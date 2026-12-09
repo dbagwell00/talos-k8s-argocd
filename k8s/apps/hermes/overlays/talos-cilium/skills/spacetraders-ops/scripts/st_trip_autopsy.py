@@ -46,6 +46,7 @@ CATEGORIES = {
     "ping_pong": "the ship went back through systems or waypoints it had just left (A -> B -> A) or re-did the same order, without trading in between",
     "antimatter": "jumps flown WITH cargo aboard (after the first purchase) ate most of the margin; jumps before the first purchase are empty_leg or ping_pong",
     "thin_by_design": "the plan itself predicted a small profit for the calls and time it costs; the planner accepted a thin trip",
+    "time_sink": "orders took far longer than predicted: slow (DRIFT) flights, jump cooldowns, or long gaps between steps (late wake-ups, the rate limiter)",
     "other": "none of the above: name the pattern in `note`",
 }
 
@@ -83,7 +84,22 @@ def story(e):
     for o in e.get("orders", []):
         extra = f", {o['error']}" if o.get("error") else ""
         calls = f"; {o['calls']} calls" if o.get("calls") is not None else ""
-        ev.append((o["t"], "ORDER", f"{o['label']}  [{o['outcome']}{extra}; {o['steps']} steps{calls}]"))
+        took = ""
+        if o.get("span_s") is not None:
+            took = f"; took {dur(o['span_s'] * 1000)}"
+            if o.get("pred_s"):
+                took += f" vs predicted {dur(o['pred_s'] * 1000)}"
+        ev.append((o["t"], "ORDER", f"{o['label']}  [{o['outcome']}{extra}; {o['steps']} steps{calls}{took}]"))
+        # The order's steps, timed (st_steps trace): listed under the ORDER line, which is logged when it ENDS.
+        for i, st in enumerate(o.get("trace") or []):
+            bits = [f"{st.get('s', '?')}", f"{dur(st.get('ms', 0))}"]
+            if st.get("w"): bits.append(f"then {'flight' if st.get('mode') else 'wait'} {dur(st['w'])}")
+            if st.get("mode"): bits.append(st["mode"])
+            if st.get("fuel"): bits.append(f"fuel {st['fuel']}")
+            if st.get("gap", 0) >= 5000: bits.append(f"[{dur(st['gap'])} idle before]")
+            if st.get("c"): bits.append(f"{st['c']} calls")
+            if st.get("o") not in (None, "ok", "defer"): bits.append(st["o"])
+            ev.append((st.get("t", o["t"]), "    step", "  ".join(bits)))
     for lot in e.get("lots", []):
         if lot["kind"] == "jump":
             ev.append((lot["t"], "  jump", f"-> {lot['waypoint']}  cost {lot['price']:,}"))
@@ -92,9 +108,16 @@ def story(e):
     ev.sort(key=lambda x: x[0])
     # A long round stays readable: its first and last 60 lines carry the story.
     rows = [f"{hms(t)} {k} {d}" for t, k, d in ev]
-    if len(rows) > 120:
-        rows = rows[:60] + [f"... {len(rows) - 120} lines ..."] + rows[-60:]
+    if len(rows) > 200:
+        rows = rows[:100] + [f"... {len(rows) - 200} lines ..."] + rows[-100:]
     return "\n".join(lines + rows)
+
+
+def dur(ms):
+    s = int(ms) // 1000
+    if s >= 3600: return f"{s // 3600}h{s % 3600 // 60:02d}m"
+    if s >= 60: return f"{s // 60}m{s % 60:02d}s"
+    return f"{s}s" if s else f"{int(ms)}ms"
 
 
 def ask(text, model):
