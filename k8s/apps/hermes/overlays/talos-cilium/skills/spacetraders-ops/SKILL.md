@@ -60,13 +60,27 @@ order loop), `thin_trades` and `margin_collapse` (trade drying up),
 ```
 python3 /opt/data/skills/spacetraders/spacetraders-ops/scripts/st_trip_autopsy.py report   # last 24 h
 python3 /opt/data/skills/spacetraders/spacetraders-ops/scripts/st_trip_autopsy.py week     # last 7 days
+python3 /opt/data/skills/spacetraders/spacetraders-ops/scripts/st_trip_autopsy.py time     # where order time went, 24 h
+python3 /opt/data/skills/spacetraders/spacetraders-ops/scripts/st_trip_autopsy.py show GOBBLICIDE-1D6    # one ship, steps timed
+python3 /opt/data/skills/spacetraders/spacetraders-ops/scripts/st_trip_autopsy.py show worst 3 bw        # worst rounds, full timelines
+python3 /opt/data/skills/spacetraders/spacetraders-ops/scripts/st_trip_autopsy.py show time_miss 3       # worst rounds with a tag
 ```
+
+Every order since 2026-12-09 records each step timed: its own time, how much of
+that it **queued for the rate limiter**, the flight or cooldown that followed
+(mode, fuel), and idle gaps between steps; each order also shows "took X vs
+predicted Y". Use `time` for "where does our time go", "why are haulers slow",
+"how long do market reads take"; `show <ship>` for "what is SHIP doing / why was
+its trip bad"; `show <tag>` to see examples of a pattern. Agent tags include
+`time_miss` (order > 2x its predicted time), `drift` (a DRIFT leg) and
+`slow_wakes` (> 20 % of a round idle between steps). Quote the step lines; do
+not paste whole timelines unless asked.
 
 Both agents split their haulers' work into cargo rounds (empty hold to empty
 hold) and rank them by net credits per API call (`/live/trips`). A nightly job
 (`st-trip-autopsy`) has the model sort the worst rounds into one reason each:
 `sold_into_dent`, `bought_high`, `plan_miss`, `failed_order`, `empty_leg`,
-`ping_pong`, `antimatter`, `thin_by_design`, `other`. Use it for "where are
+`ping_pong`, `antimatter`, `thin_by_design`, `time_sink`, `other`. Use it for "where are
 we wasting calls", "why was that trip bad", "what is costing us money". The
 report reads stored verdicts and never calls the model. The "Not on the list"
 lines are patterns the model named that no category covers: those are the
