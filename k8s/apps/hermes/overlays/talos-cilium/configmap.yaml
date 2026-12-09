@@ -3,8 +3,11 @@
 # inside the pod lasts only until the next restart. The image's own startup
 # runs schema migrations on whatever lands here.
 #
-# Qwen runs in Docker (ninfer on :8080) on 192.168.1.55 outside the cluster,
-# and context_length matches its max_model_len (74752). Hermes doesn't
+# Qwen4-35B-A3B runs in Docker (NInfer, compose profile qwen4 of
+# qwen38-27b-rtx3090) on 192.168.1.55:18020 outside the cluster, and
+# context_length matches its max_context (QWEN4_CONTEXT=74752). This ConfigMap
+# is not hashed, so a change here does not roll the pod by itself: bump the
+# hermes/model annotation in deployment.yaml with it. Hermes doesn't
 # depend on it being up: no probe or init step touches it, so with Qwen down
 # the pod stays Running and only model calls fail.
 apiVersion: v1
@@ -16,7 +19,7 @@ data:
   config.yaml: |
     model:
       provider: custom
-      default: qwen3.8-27b
-      base_url: http://192.168.1.55:8080/v1
+      default: qwen4-35b-a3b
+      base_url: http://192.168.1.55:18020/v1
       api_key: none
       context_length: 74752

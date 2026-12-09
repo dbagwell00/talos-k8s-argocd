@@ -2,7 +2,7 @@
 
 [Hermes Agent](https://github.com/NousResearch/hermes-agent) (Nous Research), running in
 gateway mode on `talos-cilium`. You talk to it over Telegram. Its model is a local Qwen
-(`qwen3.8-27b`) served by vLLM outside the cluster, so no prompt or reply goes to a hosted
+(`qwen4-35b-a3b`, Qwen4-35B-A3B served by NInfer on 192.168.1.55:18020) outside the cluster, so no prompt or reply goes to a hosted
 LLM. Telegram does carry the chat itself, and bot chats are not end-to-end encrypted.
 
 It does three things:
