@@ -109,6 +109,7 @@ $H cron create "every 15m" --no-agent --script health_check.py  --name homelab-w
 $H cron create "0 8 * * *" --no-agent --script health_report.py --name homelab-digest --deliver telegram:<chat_id>
 $H cron create "every 1h"  --no-agent --script st_problems_check.py --name st-problems --deliver telegram:<chat_id>
 $H cron create "every 15m" --no-agent --script st_experiment_watch_check.py --name st-experiment-watch --deliver telegram:<chat_id>
+$H cron create "30 5 * * *" --no-agent --script st_trip_autopsy_check.py --name st-trip-autopsy --deliver telegram:<chat_id>
 $H cron list
 $H cron run homelab-digest      # send one now
 ```
@@ -134,6 +135,13 @@ What each job sends:
   (`/live/pnl`). Thresholds are pre-registered for the 10-25 gate-floor A/B
   (spacetraders-erlang `docs/experiments/2026-10-25-gate-floor-ab.md`); do not tune them
   mid-reset. State is in `/opt/data/cron/st-experiment-watch-state.json`.
+
+- **`st-trip-autopsy`** runs daily at 5:30am. It reads both agents' cargo rounds
+  (`/erl/live/trips`, `/bw/live/trips`), asks Qwen (directly, one short request per round,
+  at most 40 new rounds per agent and 15 minutes) why each of the worst paid so little per
+  API call, and sends credits lost by reason plus any pattern outside the fixed list.
+  Verdicts accumulate in `/opt/data/cron/trip-autopsy/verdicts.jsonl`. With Qwen down it
+  still sends the agents' own numbers and tags.
 
 ## Operating notes
 
