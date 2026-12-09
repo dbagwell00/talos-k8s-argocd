@@ -72,6 +72,7 @@ data:
       # are reachable through here.
       map $log_agent $log_selector {
         erl "%7Bnamespace%3D%22spacetraders-erl%22%2Capp%3D%22spacetraders-erl%22%7D";
+        bw  "%7Bnamespace%3D%22spacetraders-bw%22%2Capp%3D%22spacetraders-bw%22%7D";
         py  "%7Bnamespace%3D%22spacetraders%22%2Capp%3D%22spacetraders%22%7D";
       }
 
@@ -180,7 +181,7 @@ data:
         }
 
         # Loki, pinned to one agent's stream.
-        location ~ ^/logs/(?<agent_name>erl|py)$ {
+        location ~ ^/logs/(?<agent_name>erl|bw|py)$ {
           set $log_agent $agent_name;
           if ($grep_ok = 0) { return 400 '{"error":"grep: 0-64 chars of [A-Za-z0-9._:-]"}\n'; }
           set $up loki.monitoring.svc.cluster.local;

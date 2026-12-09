@@ -1,6 +1,6 @@
 ---
 name: spacetraders-ops
-description: Check on our two SpaceTraders agents — profit and loss, credits, leaderboard standing, logs, live fleet state, and open problems. Use whenever the user asks how the agents, the fleet, GOBBLICIDE, TURKEYBOI, P&L, credits, earnings, or the leaderboard are doing, or wants agent logs.
+description: Check on our two SpaceTraders agents, GOBBLICIDE and BLOODWATTLE — profit and loss, credits, competitors and leaderboard, one ship or system, fleet status, where hauler time goes, why trips were bad, logs, and open problems. Use whenever the user asks about the agents, the fleet, a ship, GOBBLICIDE, BLOODWATTLE, BW, competitors, rivals, P&L, credits, trips, routes or the leaderboard.
 version: 1.0.0
 metadata:
   hermes:
@@ -10,12 +10,17 @@ metadata:
 
 # SpaceTraders agent ops (read-only)
 
-We run two SpaceTraders agents in Kubernetes:
+We run two SpaceTraders agents in Kubernetes, both the same Erlang agent
+(`~/spacetraders-erlang`) on separate tokens, IPs and policy sets:
 
-| Name | Code | Notes |
-|------|------|-------|
-| **erl** | Erlang agent (`~/spacetraders-erlang`) | Callsign changes each weekly reset (e.g. GOBBLICIDE4). Has a detailed per-category P&L. |
-| **py**  | Python agent (`~/spacetraders`)        | Callsign TURKEYBOI1. P&L is derived from its credit history. |
+| Name | Callsign | Notes |
+|------|----------|-------|
+| **erl** | GOBBLICIDE  | Ships are GOBBLICIDE-<hex>. Detailed per-category P&L. |
+| **bw**  | BLOODWATTLE | Ships are BLOODWATTLE-<hex>. Same views as erl; runs the alliance leaderboard collector. |
+
+The **Python agent (TURKEYBOI, `py`) is retired** (scaled to zero): it is NOT
+one of our agents. Never answer from `py` views or `pnl py`; they are down. For
+competitors use `rivals`, never `py api/fleet/competitors`.
 
 Everything goes through the helper script, which talks to a read-only
 gateway. **You cannot change, pause, or command either agent** — there is no
@@ -30,17 +35,15 @@ python3 /opt/data/skills/spacetraders/spacetraders-ops/scripts/st.py <command>
 
 | Command | What it gives you |
 |---------|-------------------|
-| `summary` | **Start here.** Both agents: credits, net P&L over 1h / 24h / since reset, leaderboard position, reset clock. |
-| `pnl erl` | Erlang P&L by category (trade sales/buys, hulls, fuel, contracts, …) for the last hour, day, and since reset. |
-| `pnl py` | Python agent's net credit change over 1h / 6h / 24h / 7d. |
+| `summary` | **Start here.** Both agents (GOBBLICIDE, BLOODWATTLE): credits, ships, net P&L over 1h / 24h / since reset, leaderboard position, reset clock. |
+| `pnl erl` / `pnl bw` | P&L by category (trade sales/buys, hulls, fuel, contracts, …) for the last hour, day, and since reset. |
 | `leaderboard` | Top agents by credits and by charts, where ours would rank, next server reset. |
-| `logs erl\|py [--minutes N] [--grep TOKEN] [--limit N]` | Recent log lines, newest last. `--grep` takes one token of letters, digits, `._:-` (no spaces), e.g. a ship symbol, `ERROR`, `WARNING`. Defaults: 15 minutes, 100 lines; max 500 lines. |
+| `logs erl\|bw [--minutes N] [--grep TOKEN] [--limit N]` | Recent log lines, newest last. `--grep` takes one token of letters, digits, `._:-` (no spaces), e.g. a ship symbol, `ERROR`, `WARNING`. Defaults: 15 minutes, 100 lines; max 500 lines. |
 | `ship GOBBLICIDE-1D6` | **One ship, console view:** location, nav status, fuel, cargo with what it paid, its current job step by step (done steps timed, ▶ the current one, what it is waiting on and for how long), predicted end vs now. Works for GOBBLICIDE-* and BLOODWATTLE-*. |
 | `system X1-AB12 [erl\|bw]` | Our ships in one system: each one's location, status, fuel, cargo, order and current step. |
 | `fleet [erl\|bw]` | Fleet status: roles, nav status, idle ships (no order), a table by frame (count, in transit, on cooldown, idle, cargo), ships by claim (who owns them), orders running. |
 | `rivals [--by gate] [-n 30]` | Competitors board for this reset (our own leaderboard collection): credits, ships, gate progress, credits per ship, net credit change over the last hour and per hour over 24 h. |
-| `erl <view>` | One raw Erlang dashboard view, truncated. Useful views: `state`, `clock`, `pnl`, `capital`, `budget`, `limiter`, `contracts`, `ticks`, `gate`, `charting`, `intent`. Avoid `all`, `universe`, `markets`, `ships`: they are huge. |
-| `py <path>` | One raw Python-agent view, truncated: `api/limiter`, `api/mining/groups`, `api/fleet/halts`, `api/fleet/competitors`, `api/probe-circuits`, `api/market-freshness`, `api/config`, `healthz`. |
+| `erl <view>` / `bw <view>` | One raw agent dashboard view, truncated. Useful views: `state`, `clock`, `pnl`, `capital`, `budget`, `limiter`, `contracts`, `ticks`, `gate`, `charting`, `intent`. Avoid `all`, `universe`, `markets`, `ships`: they are huge. |
 
 ## Problems (both agents)
 
@@ -98,6 +101,5 @@ interesting ones.
 - Console output is already formatted: show it as a code block, trimmed to what was asked.
 - Report credits with thousands separators and say whether P&L is up or down.
 - Erlang `net` includes capital spending (hulls); `operating` excludes it — mention both when hulls is large.
-- Python P&L is a credit delta: buying ships shows up as a loss.
 - Times from the script are already US Pacific.
 - If a call fails, say which source is down (agent, logs, or public API) rather than guessing numbers.

@@ -89,8 +89,8 @@ def delta_at(hist, seconds):
     return now_c - hist[lo][1]
 
 
-def cmd_pnl_erl(brief=False):
-    p = get("/erl/live/pnl")
+def cmd_pnl_erl(brief=False, prefix="erl"):
+    p = get(f"/{prefix}/live/pnl")
     fleet = p.get("fleet") or {}
     for window in ("hour", "day", "reset"):
         w = fleet.get(window)
@@ -128,51 +128,43 @@ def rank_of(credits, rows):
     return f"#{above + 1}" if above < len(rows) else f"below top {len(rows)}"
 
 
+NAMES = {"erl": "GOBBLICIDE", "bw": "BLOODWATTLE"}
+
+
 def cmd_summary(_):
-    state = try_get("/erl/live/state")
-    clock = try_get("/erl/live/clock")
-    erl_sym = erl_symbol(state) if "_error" not in state else None
-    py_sym = py_symbol()
     try:
         lb, rows = leaderboard_rows()
     except SystemExit as e:
         lb, rows = {}, []
         print(f"(leaderboard unavailable: {e})")
-
-    print(f"== erl ({erl_sym or 'unknown'})")
-    if "_error" in state:
-        print(f"  {state['_error']}")
-    else:
+    clock = None
+    for p in ("erl", "bw"):
+        state = try_get(f"/{p}/live/state")
+        sym = (erl_symbol(state) if "_error" not in state else None) or NAMES[p]
+        print(f"== {p} ({sym})")
+        if "_error" in state:
+            print(f"  {state['_error']}")
+            continue
         a = state.get("agent") or {}
         print(f"  credits {c(a.get('credits'))}  ships {a.get('ships')} ({a.get('ships_idle')} idle)"
               f"  rank {rank_of(a.get('credits'), rows)}")
         try:
-            cmd_pnl_erl(brief=True)
+            cmd_pnl_erl(brief=True, prefix=p)
         except SystemExit as e:
             print(f"  pnl: {e}")
-    if "_error" not in clock:
-        print(f"  reset clock: phase {clock.get('phase')}, {clock.get('hours_left')}h left")
-
-    print(f"== py ({py_sym})")
-    pub = try_get(f"/st/agents/{py_sym}")
-    pdata = pub.get("data") or {}
-    if pdata:
-        print(f"  credits {c(pdata.get('credits'))}  ships {pdata.get('shipCount')}"
-              f"  rank {rank_of(pdata.get('credits'), rows)}")
-    try:
-        cmd_pnl_py()
-    except SystemExit as e:
-        print(f"  pnl: {e}")
-
+        if clock is None:
+            clock = try_get(f"/{p}/live/clock")
+    if clock and "_error" not in clock:
+        print(f"== reset clock: phase {clock.get('phase')}, {clock.get('hours_left')}h left")
     if lb:
         nxt = (lb.get("serverResets") or {}).get("next")
         print(f"== server: reset {lb.get('resetDate')}, next reset {nxt}")
 
 
 def cmd_pnl(args):
-    if args.agent == "erl":
-        print("== erl P&L")
-        cmd_pnl_erl()
+    if args.agent in ("erl", "bw"):
+        print(f"== {args.agent} ({NAMES[args.agent]}) P&L")
+        cmd_pnl_erl(prefix=args.agent)
     else:
         print("== py P&L (net credit change)")
         cmd_pnl_py()
@@ -189,12 +181,11 @@ def cmd_leaderboard(_):
         print("Most charts:")
         for i, r in enumerate(charts, 1):
             print(f"  {i:>2}. {r.get('agentSymbol'):<16} {c(r.get('chartCount'))}")
-    state = try_get("/erl/live/state")
     ours = []
-    if "_error" not in state:
-        ours.append((erl_symbol(state), ((state.get("agent") or {}).get("credits"))))
-    py_sym = py_symbol()
-    ours.append((py_sym, ((try_get(f"/st/agents/{py_sym}").get("data") or {}).get("credits"))))
+    for p in ("erl", "bw"):
+        state = try_get(f"/{p}/live/state")
+        if "_error" not in state:
+            ours.append((erl_symbol(state) or NAMES[p], ((state.get("agent") or {}).get("credits"))))
     print("Ours:")
     for sym, cr in ours:
         print(f"  {sym:<16} {c(cr)}  -> {rank_of(cr, rows)}")
@@ -441,11 +432,11 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("summary").set_defaults(fn=cmd_summary)
     p = sub.add_parser("pnl")
-    p.add_argument("agent", choices=["erl", "py"])
+    p.add_argument("agent", choices=["erl", "bw", "py"])
     p.set_defaults(fn=cmd_pnl)
     sub.add_parser("leaderboard").set_defaults(fn=cmd_leaderboard)
     p = sub.add_parser("logs")
-    p.add_argument("agent", choices=["erl", "py"])
+    p.add_argument("agent", choices=["erl", "bw", "py"])
     p.add_argument("--minutes", type=int, default=15)
     p.add_argument("--grep", default="")
     p.add_argument("--limit", type=int, default=100)
@@ -467,6 +458,9 @@ def main():
     p = sub.add_parser("erl")
     p.add_argument("view")
     p.set_defaults(fn=lambda a: raw(f"/erl/live/{a.view}"))
+    p = sub.add_parser("bw")
+    p.add_argument("view")
+    p.set_defaults(fn=lambda a: raw(f"/bw/live/{a.view}"))
     p = sub.add_parser("py")
     p.add_argument("path")
     p.set_defaults(fn=lambda a: raw(f"/py/{a.path.lstrip('/')}"))
