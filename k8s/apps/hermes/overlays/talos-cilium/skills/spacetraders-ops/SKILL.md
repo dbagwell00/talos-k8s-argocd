@@ -93,10 +93,29 @@ report reads stored verdicts and never calls the model. The "Not on the list"
 lines are patterns the model named that no category covers: those are the
 interesting ones.
 
+## Why haulers are idle
+
+```
+python3 /opt/data/skills/spacetraders/spacetraders-ops/scripts/st_trip_autopsy.py idle        # both agents
+python3 /opt/data/skills/spacetraders/spacetraders-ops/scripts/st_trip_autopsy.py idle bw
+```
+
+The agent logs a reason for every idle hauler: why it has **no trade where it
+is** (`brake_margin` under the frozen-market margin bar, `jump_cost`,
+`own_impact`, `lanes_resting`, `no_spread`, `contested`, ...) and why it is **not
+moving elsewhere** (`not_worth_trip`, `just_moved`, `queued`, `nothing_known`, ...).
+"On an outdated answer" means it is waiting on a search made before a setting or
+the market regime changed. These codes are facts, so report them as the cause.
+The nightly job also has the model sort the longest idle spells into
+`outdated_no`, `bar_too_high`, `search_gap`, `drained_area`, `jump_cost`,
+`crowded`, `no_information`, `stuck`, `other`: that is a judgement, so say
+"Qwen's read" when quoting it. `ship SHIP` shows the reason for one idle ship.
+
 ## How to answer
 
 - Run `summary` first for any "how are we doing" question; only drill down if asked.
 - "What is SHIP doing", "where is SHIP", "why is SHIP stuck" -> `ship SHIP`; then `st_trip_autopsy.py show SHIP` for its recent rounds.
+- "Why are haulers idle", "why is SHIP doing nothing", "ships with no route" -> `st_trip_autopsy.py idle`, or `ship SHIP` for one.
 - "How many haulers are idle", "fleet status" -> `fleet`; "who is beating us", "competitors" -> `rivals`.
 - Console output is already formatted: show it as a code block, trimmed to what was asked.
 - Report credits with thousands separators and say whether P&L is up or down.

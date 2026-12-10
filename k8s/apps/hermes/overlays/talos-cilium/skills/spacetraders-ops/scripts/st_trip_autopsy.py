@@ -23,6 +23,14 @@ that is not on the list (those are the ones to turn into agent tags next).
   st_trip_autopsy.py show TAG [N] [erl|bw]     the N worst rounds with that agent tag
                                           (time_miss, drift, slow_wakes, empty_leg, ...)
 
+  st_trip_autopsy.py idle [erl|bw]        why haulers are idle: now and over the last 24 h,
+                                          with Qwen's verdicts on the longest idle spells
+
+Idle haulers are judged the same way (agent `st_idle`, `/live/idle`). The agent
+logs WHY each one has no order as two codes (why no trade here, why no move
+elsewhere); those are facts. The model only says what KIND of problem a long
+spell was, from a second fixed list.
+
 The model is called directly (OpenAI-compatible vLLM), one short request per
 episode, so it works from a script-only (`--no-agent`) cron job. With Qwen
 down the job still prints the agents' own numbers and tags.
@@ -31,6 +39,7 @@ import json
 import os
 import sys
 import time
+import urllib.error
 import urllib.request
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -56,6 +65,33 @@ CATEGORIES = {
     "time_sink": "orders took far longer than predicted: slow (DRIFT) flights, jump cooldowns, or long gaps between steps (late wake-ups, the rate limiter)",
     "other": "none of the above: name the pattern in `note`",
 }
+
+IDLE_VERDICTS = os.path.join(DIR, "idle-verdicts.jsonl")
+IDLE_PER_AGENT = int(os.environ.get("AUTOPSY_IDLE_N", "20"))
+IDLE_MIN_S = 900  # under 15 minutes idle is not worth a verdict
+
+IDLE_CATEGORIES = {
+    "outdated_no": "stale_no is true in a long segment: it sat waiting on an answer found under settings that had since changed. This beats every other category except search_gap",
+    "bar_too_high": "local is brake_margin and the refused trade's net is 20000 or more: a rule refused real money. Under 20000 it is thin work: use drained_area",
+    "search_gap": "a good trade or system existed and the search missed it (shortlist_missed, move_failed, queued for a long time)",
+    "drained_area": "its own area was used up: no_spread, own_impact, lanes_resting, or brake_margin with a net under 20000, and no system in range worth the trip",
+    "jump_cost": "there was work, but antimatter or distance ate the profit (jump_cost, too_long, not_worth_trip because of the trip)",
+    "crowded": "our other ships had the trades (contested, outbid)",
+    "no_information": "the agent did not know the prices or systems around it (no_prices, nothing_known)",
+    "stuck": "it could not act: unreachable, has_cargo, not_roaming, benched, price_backoff",
+    "other": "none of the above: name the pattern in `note`",
+}
+
+IDLE_SYSTEM = (
+    "You audit one cargo hauler that sat idle (no order) in a space-trading game. The agent logged the idle "
+    "spell in segments; each has a `local` code (why it had no trade from where it stood) and a `move` code "
+    "(why it was not sent to another system), with the evidence. The codes are facts; do not second-guess "
+    "them. Say what kind of problem the spell was, choosing the single best category, weighting the longest "
+    "segments, using only the facts given. Categories:\n" + "\n".join(f"- {k}: {v}" for k, v in IDLE_CATEGORIES.items()) +
+    "\nReply with JSON only: {\"category\": <one key>, \"secondary\": <key or null>, \"confidence\": <0-1>, "
+    "\"evidence\": <one sentence quoting the codes and numbers that show it>, \"note\": <short phrase naming a "
+    "pattern not in the list, or null>}"
+)
 
 SYSTEM = (
     "You audit one cargo hauler's episode in a space-trading game. An episode runs from the moment the hold "
@@ -137,9 +173,29 @@ def dur(ms):
     return f"{s}s" if s else f"{int(ms)}ms"
 
 
-def ask(text, model):
+def qwen_model(wait_s=300):
+    """The model's id. The server answers 503 while it loads the model: wait for that, not for a dead host."""
+    t0 = time.time()
+    while True:
+        try:
+            return get(QWEN + "/models", timeout=15)["data"][0]["id"]
+        except urllib.error.HTTPError as e:
+            if e.code != 503 or time.time() - t0 > wait_s:
+                raise
+            time.sleep(10)
+
+
+def ask(text, model, system=SYSTEM, categories=CATEGORIES):
+    """One verdict. The server sometimes drops a request and reloads: wait for it, ask once more."""
+    try:
+        return ask_once(text, model, system, categories)
+    except OSError:  # URLError, HTTPError, a reset connection
+        return ask_once(text, qwen_model(), system, categories)
+
+
+def ask_once(text, model, system, categories):
     body = {"model": model, "temperature": 0.1, "max_tokens": 600,
-            "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}],
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}],
             "response_format": {"type": "json_object"},
             "chat_template_kwargs": {"enable_thinking": False}}
     req = urllib.request.Request(QWEN + "/chat/completions", json.dumps(body).encode(),
@@ -147,15 +203,15 @@ def ask(text, model):
     with urllib.request.urlopen(req, timeout=180) as r:
         out = json.load(r)
     v = json.loads(out["choices"][0]["message"]["content"])
-    if v.get("category") not in CATEGORIES:
+    if v.get("category") not in categories:
         v = {**v, "note": v.get("note") or f"model said {v.get('category')!r}", "category": "other"}
     return v
 
 
-def load(since_s):
+def load(since_s, path=VERDICTS):
     out = []
     try:
-        with open(VERDICTS) as fh:
+        with open(path) as fh:
             for line in fh:
                 try:
                     v = json.loads(line)
@@ -172,7 +228,7 @@ def judge(docs):
     """Ask the model about every worst episode not judged before. Returns how many, or an error."""
     seen = {(v["agent"], v["ship"], v["t_end"]) for v in load(time.time() - 8 * 86400)}
     try:
-        model = get(QWEN + "/models", timeout=15)["data"][0]["id"]
+        model = qwen_model()
     except Exception as e:
         return 0, f"Qwen unreachable ({type(e).__name__}); agent tags only"
     os.makedirs(DIR, exist_ok=True)
@@ -195,6 +251,98 @@ def judge(docs):
                 fh.flush()
                 n += 1
     return n, None
+
+
+def idle_story(s):
+    """One idle spell for the model: its segments, oldest first."""
+    lines = [f"ship {s['ship']} idle {dur(s['seconds'] * 1000)} from {hms(s['start'])} UTC",
+             f"next order: {s.get('next_order') or 'none yet'}", "", "segments:"]
+    segs = s.get("segments", [])
+    if len(segs) > 40:
+        segs = segs[:20] + segs[-20:]
+        lines.append("(the middle of a long list is left out)")
+    for g in segs:
+        lines.append(f"{hms(g['t'])} {dur(g['seconds'] * 1000):>7s} in {g['system']}  local={g['local']} move={g['move']}  "
+                     + json.dumps(g.get("detail") or {}, separators=(",", ":"))[:700])
+    return "\n".join(lines)
+
+
+def judge_idle(docs):
+    """The longest finished idle spells not judged before. Returns how many, or an error."""
+    seen = {(v["agent"], v["ship"], v["start"]) for v in load(time.time() - 8 * 86400, IDLE_VERDICTS)}
+    try:
+        model = qwen_model()
+    except Exception as e:
+        return 0, f"Qwen unreachable ({type(e).__name__}); agent codes only"
+    os.makedirs(DIR, exist_ok=True)
+    n, t0 = 0, time.time()
+    with open(IDLE_VERDICTS, "a") as fh:
+        for agent, d in docs.items():
+            done = [s for s in (d.get("last_24h") or {}).get("worst", [])
+                    if s.get("next_order") and s["seconds"] >= IDLE_MIN_S]
+            for s in done[:IDLE_PER_AGENT]:
+                if (agent, s["ship"], s["start"]) in seen:
+                    continue
+                if time.time() - t0 > BUDGET_S / 2:
+                    return n, "idle verdicts stopped at the time budget"
+                try:
+                    v = ask(idle_story(s), model, IDLE_SYSTEM, IDLE_CATEGORIES)
+                except Exception as ex:
+                    v = {"category": "error", "note": f"{type(ex).__name__}"}
+                fh.write(json.dumps({"agent": agent, "ship": s["ship"], "start": s["start"], "seconds": s["seconds"],
+                                     "judged": time.time(), **v}) + "\n")
+                fh.flush()
+                n += 1
+    return n, None
+
+
+def fetch_idle(prefixes=None):
+    docs, down = {}, []
+    for p in prefixes or AGENTS:
+        try:
+            docs[p] = get(f"{BASE}/{p}/live/idle", timeout=90)
+        except Exception as e:
+            down.append(f"{AGENTS[p]}: no idle view ({type(e).__name__})")
+    return docs, down
+
+
+def by_hours(d):
+    return ", ".join(f"{k} {v['hours']:,.0f} h" for k, v in sorted((d or {}).items(), key=lambda kv: -kv[1]["hours"])[:5])
+
+
+def idle_lines(p, d, days=1):
+    """The digest's idle block for one agent."""
+    h = d.get("last_24h") or {}
+    out = [f"{AGENTS[p]}: {d.get('idle', 0)} of {d.get('haulers', 0)} haulers idle now"
+           + (f", {d['stale_no']} on an outdated answer" if d.get("stale_no") else "")]
+    if h.get("error"):
+        out.append(f"  last 24 h: {h['error']}")
+    elif h:
+        out.append(f"  last 24 h: {h.get('idle_hours', 0):,.0f} idle ship-hours")
+        out.append(f"  no trade here because: {by_hours(h.get('by_local')) or 'nothing logged yet'}")
+        out.append(f"  not moving because: {by_hours(h.get('by_move')) or 'nothing logged yet'}")
+    mine = [v for v in load(time.time() - days * 86400, IDLE_VERDICTS) if v.get("agent") == p and v.get("category") != "error"]
+    if mine:
+        by = defaultdict(lambda: [0, 0])
+        for v in mine:
+            by[v["category"]][0] += 1
+            by[v["category"]][1] += v["seconds"]
+        out.append(f"  Qwen on the {len(mine)} longest: " + ", ".join(
+            f"{k} {n} ({s / 3600:.0f} h)" for k, (n, s) in sorted(by.items(), key=lambda kv: -kv[1][1])[:6]))
+        notes = Counter(v["note"].strip().lower()[:80] for v in mine if v.get("note"))
+        out += [f"  not on the list: {k}" + (f" ×{n}" if n > 1 else "") for k, n in notes.most_common(3)]
+    return out
+
+
+def idle_report(args):
+    docs, down = fetch_idle(pick_agents(args))
+    for p, d in docs.items():
+        print("\n".join(idle_lines(p, d)))
+        print("  longest idle now:")
+        for s in d.get("ships", [])[:12]:
+            print(f"    {s['ship']} {dur(s['idle_s'] * 1000)} in {s['system']}: {s['text']}")
+    for x in down:
+        print(x)
 
 
 def fetch():
@@ -242,6 +390,12 @@ def digest(docs, down, days, note=None):
     if note:
         out.append(f"\n({note})")
     out += [f"🔴 {x}" for x in down]
+    idle, idle_down = fetch_idle()
+    if idle:
+        out.append("\n💤 Idle haulers")
+        for p, d in idle.items():
+            out += idle_lines(p, d, days)
+    out += [f"🔴 {x}" for x in idle_down]
     print("\n".join(out))
 
 
@@ -336,13 +490,17 @@ if __name__ == "__main__":
     if mode == "time":
         time_report(sys.argv[2:])
         sys.exit(0)
+    if mode == "idle":
+        idle_report(sys.argv[2:])
+        sys.exit(0)
     if mode == "show":
         show(sys.argv[2:])
         sys.exit(0)
     docs, down = fetch()
     if mode == "check":
         n, err = judge(docs)
-        digest(docs, down, 1, err or f"{n} new rounds judged")
+        ni, _ = judge_idle(fetch_idle()[0])
+        digest(docs, down, 1, err or f"{n} new rounds, {ni} idle spells judged")
     elif mode == "week":
         digest(docs, down, 7)
     else:
