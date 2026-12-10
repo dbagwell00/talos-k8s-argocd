@@ -412,7 +412,10 @@ spec:
             # after its own restart; 1.34Gi 94 min after that); GOBBLICIDE 639Mi.
             # Steady state 0.6-1.3Gi, so the request follows it. talos-cilium-1
             # memory was 56% used when this was written.
-            memory: 4Gi
+            # 4Gi -> 6Gi (2026-12-09): both agents OOMKilled (5:08 and 5:43 PM PST), each
+            # seconds after the 5-minutely alliance import, with the planner's frozen-market
+            # searches running. Usual 1.5-3.1Gi, peaks past 3.8Gi.
+            memory: 6Gi
         volumeMounts:
         - name: data
           mountPath: /data
