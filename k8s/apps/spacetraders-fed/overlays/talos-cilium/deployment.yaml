@@ -84,9 +84,11 @@ spec:
         resources:
           requests:
             cpu: 50m
-            memory: 128Mi
+            memory: 384Mi
           limits:
-            memory: 512Mi
+            # OOMKilled 11 times in 44 h at 512Mi (12-08..12-10): the intel index
+            # rebuild (7k systems) on top of whater's steady pushes. Idles ~270Mi.
+            memory: 2Gi
         livenessProbe:
           httpGet:
             path: /healthz
