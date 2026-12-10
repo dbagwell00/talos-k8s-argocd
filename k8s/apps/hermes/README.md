@@ -140,6 +140,8 @@ What each job sends:
   (`/erl/live/trips`, `/bw/live/trips`), asks Qwen (directly, one short request per round,
   at most 40 new rounds per agent and 15 minutes) why each of the worst paid so little per
   API call, and sends credits lost by reason plus any pattern outside the fixed list.
+  It does the same for the longest idle spells (`/live/idle`, at most 20 per agent, verdicts in
+  `idle-verdicts.jsonl`).
   Verdicts accumulate in `/opt/data/cron/trip-autopsy/verdicts.jsonl`. With Qwen down it
   still sends the agents' own numbers and tags.
 

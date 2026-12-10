@@ -279,7 +279,9 @@ def cmd_ship(args):
     print(f" Fuel: {d.get('fuel')}/{d.get('fuel_capacity')} | Cargo: {d.get('cargo')}/{d.get('cargo_capacity')}{wait}")
     o = d.get("order")
     if not o:
-        print(" Job: none (idle)")
+        idle = d.get("idle") or {}
+        print(" Job: none (idle" + (f" {short(idle['idle_s'] * 1000)})" if idle else ")"))
+        if idle: print(f"   why: {idle['text']}  [{idle['local']} / {idle['move']}]")
     else:
         head = f" Job: {o.get('label')} [{o.get('class')}]"
         extra = []
