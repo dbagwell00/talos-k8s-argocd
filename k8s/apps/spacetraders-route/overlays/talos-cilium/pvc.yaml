@@ -1,0 +1,15 @@
+# The warp-only table takes ~1.5-2 h to build and is ~4 GB for the
+# s60_tank4000 profile; it is written one source at a time so a restart keeps
+# what is done. Reset day: a new season id archives it and the build restarts.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: spacetraders-route-data
+  namespace: spacetraders-route
+spec:
+  accessModes:
+  - ReadWriteOnce
+  storageClassName: ceph-rbd
+  resources:
+    requests:
+      storage: 10Gi
