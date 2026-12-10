@@ -1,0 +1,14 @@
+# In-cluster only: http://spacetraders-route.spacetraders-route.svc/route?from=&to=
+apiVersion: v1
+kind: Service
+metadata:
+  name: spacetraders-route
+  namespace: spacetraders-route
+spec:
+  type: ClusterIP
+  selector:
+    app: spacetraders-route
+  ports:
+  - name: http
+    port: 80
+    targetPort: 8095

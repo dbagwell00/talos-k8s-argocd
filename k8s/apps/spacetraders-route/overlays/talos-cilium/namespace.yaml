@@ -1,0 +1,10 @@
+# st-route (spacetraders-erlang route/): whater's routing stack -- the
+# incremental gate table, the persisted warp-only table and the v7 mixed
+# gate/warp candidates -- served to our agents in-cluster. Read-only against
+# spacetraders_alliance; no game API calls, no fleet.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: spacetraders-route
+  labels:
+    kubernetes.io/metadata.name: spacetraders-route
