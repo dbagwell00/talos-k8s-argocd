@@ -231,10 +231,13 @@ spec:
         # real cap on calls; slots only decide who may queue for one.
         # Warp charters (spacetraders-erlang st_warp, #591/#594): bulk freighters
         # fitted with an explorer's warp drive chart gateless systems. The number
-        # is the most warp ships -- and explorers bought -- ever (1 = one 650k-1.5M
-        # explorer). 0 or unset turns it off.
+        # is the most warp ships -- and explorers bought -- ever (auto = grown by
+        # st_warp:auto_step/1 up to ST_WARP_MAX). 0 or unset turns it off.
         - name: ST_WARP_BULK
-          value: "1"
+          value: "auto"
+        # auto: 3 at the gate, then +1/h while each earns >= 150k/h; this caps it.
+        - name: ST_WARP_MAX
+          value: "20"
         # whater's routing (spacetraders-route): warp ships ask it how to reach a
         # target; unset falls back to one direct warp.
         - name: ST_ROUTE_URL
