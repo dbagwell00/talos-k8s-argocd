@@ -107,6 +107,15 @@ spec:
         # an explorer's warp drive chart and trade gateless systems. auto = 3 at
         # the gate, then +1/h while each earns >= 150k/h, never past ST_WARP_MAX
         # (also the most explorers ever bought). GOB measured ~270k/h a ship 12-10.
+        # In a frozen market (st_brake:frozen/0) probes make no gate trips and
+        # haulers do not reposition (spacetraders-erlang #608). BW canary 12-10:
+        # net -0.33M/h -> +1.23M/h, jumps 214 -> 25/h. Inactive while markets work.
+        - name: ST_POLICY_FREEZE_NO_MOVES
+          value: "on"
+        # The 12 h quote horizon BW has run on since 12-09, re-applied by hand
+        # after every restart until now (st_roam:arrival_freshness/2).
+        - name: ST_ROAM_AGE_HORIZON_S
+          value: "43200"
         - name: ST_WARP_BULK
           value: "auto"
         - name: ST_WARP_MAX

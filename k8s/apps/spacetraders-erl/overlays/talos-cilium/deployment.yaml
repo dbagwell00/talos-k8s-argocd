@@ -233,6 +233,11 @@ spec:
         # fitted with an explorer's warp drive chart gateless systems. The number
         # is the most warp ships -- and explorers bought -- ever (auto = grown by
         # st_warp:auto_step/1 up to ST_WARP_MAX). 0 or unset turns it off.
+        # In a frozen market (st_brake:frozen/0) probes make no gate trips and
+        # haulers do not reposition (spacetraders-erlang #608). BW canary 12-10:
+        # net -0.33M/h -> +1.23M/h, jumps 214 -> 25/h. Inactive while markets work.
+        - name: ST_POLICY_FREEZE_NO_MOVES
+          value: "on"
         - name: ST_WARP_BULK
           value: "auto"
         # auto: 3 at the gate, then +1/h while each earns >= 150k/h; this caps it.
