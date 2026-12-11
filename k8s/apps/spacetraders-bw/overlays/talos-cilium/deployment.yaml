@@ -103,6 +103,17 @@ spec:
         # 1,155 hulls: 32/32 running, ~320 queued, trade orders waiting ~95 s for
         # a slot, probes (class 2) admitted 25 times in 19 h. The limiter is the
         # real cap on calls; slots only decide who may queue for one.
+        # Warp charters (spacetraders-erlang st_warp): bulk freighters fitted with
+        # an explorer's warp drive chart and trade gateless systems. auto = 3 at
+        # the gate, then +1/h while each earns >= 150k/h, never past ST_WARP_MAX
+        # (also the most explorers ever bought). GOB measured ~270k/h a ship 12-10.
+        - name: ST_WARP_BULK
+          value: "auto"
+        - name: ST_WARP_MAX
+          value: "20"
+        # whater's routing (spacetraders-route); unset falls back to direct warps.
+        - name: ST_ROUTE_URL
+          value: "http://spacetraders-route.spacetraders-route.svc"
         - name: ST_WORKER_POOL_SIZE
           value: "128"
         - name: ST_TICK_MS
