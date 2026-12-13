@@ -16,7 +16,7 @@ spec:
 
   storage:
     storageClass: ceph-rbd
-    size: 20Gi
+    size: 40Gi
 
   # talos-cilium is all control-plane
   affinity:
@@ -36,3 +36,8 @@ spec:
     parameters:
       max_connections: "200"
       shared_buffers: "256MB"
+      # The 4MB default spilled ~2.5TB of sorts/hashes to temp files on this
+      # RBD volume. Per sort/hash node, so keep it well under the 2Gi limit.
+      work_mem: "32MB"
+      # Log queries that still spill more than this.
+      log_temp_files: "64MB"
