@@ -16,6 +16,7 @@ spec:
           - qbittorrent
           - flaresolverr
           - profilarr
+          - lidarr
   ingress:
     - fromEntities:
         - world
@@ -33,6 +34,8 @@ spec:
             - port: "8191"
               protocol: TCP
             - port: "6868"
+              protocol: TCP
+            - port: "8686"
               protocol: TCP
 ---
 apiVersion: cilium.io/v2
@@ -52,6 +55,7 @@ spec:
           - qbittorrent
           - flaresolverr
           - profilarr
+          - lidarr
   ingress:
     - fromEndpoints:
         - matchLabels:
@@ -69,4 +73,6 @@ spec:
             - port: "8191"
               protocol: TCP
             - port: "6868"
+              protocol: TCP
+            - port: "8686"
               protocol: TCP
