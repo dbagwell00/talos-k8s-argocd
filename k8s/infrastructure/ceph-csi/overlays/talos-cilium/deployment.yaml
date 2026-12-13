@@ -43,6 +43,20 @@ spec:
         volumeMounts:
         - name: socket-dir
           mountPath: /csi
+      - name: csi-resizer
+        image: registry.k8s.io/sig-storage/csi-resizer:v1.10.0
+        args:
+        - --v=2
+        - --csi-address=$(ADDRESS)
+        - --leader-election=true
+        # RBD expands online; this avoids needing cluster-wide pod read access.
+        - --handle-volume-inuse-error=false
+        env:
+        - name: ADDRESS
+          value: /csi/csi-provisioner.sock
+        volumeMounts:
+        - name: socket-dir
+          mountPath: /csi
       - name: csi-snapshotter
         image: registry.k8s.io/sig-storage/csi-snapshotter:v8.2.0
         args:
