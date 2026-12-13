@@ -6,6 +6,8 @@ resources:
 - pvcs.yaml
 - flaresolverr/deployment.yaml
 - flaresolverr/service.yaml
+- lidarr/deployment.yaml
+- lidarr/service.yaml
 - profilarr/deployment.yaml
 - profilarr/service.yaml
 - prowlarr/deployment.yaml

@@ -1,0 +1,106 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lidarr
+  namespace: media
+spec:
+  strategy:
+    type: Recreate
+  replicas: 1
+  selector:
+    matchLabels:
+      app: lidarr
+  template:
+    metadata:
+      annotations:
+        k8s.v1.cni.cncf.io/networks: kube-system/vpn-client-network
+        sidecar.istio.io/inject: "false"
+        backup.velero.io/backup-volumes-excludes: media
+      labels:
+        app: lidarr
+    spec:
+      tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+      initContainers:
+      - name: fix-routes
+        image: busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4
+        command:
+        - sh
+        - -c
+        - |
+          ETH0_GW=$(ip route | grep "default.*eth0" | awk '{print $3}')
+          ip route add 10.0.0.0/8 via $ETH0_GW dev eth0 || true
+          ip route add 192.168.4.0/24 via $ETH0_GW dev eth0 || true
+          ip route add 192.168.1.0/24 via $ETH0_GW dev eth0 || true
+          # /32 host routes for node internal IPs - override net1's directly
+          # connected 192.168.3.0/24 route so Cilium LB SNAT replies go
+          # back through eth0 (Cilium) instead of net1 (multus VPN)
+          ip route add 192.168.3.20/32 via $ETH0_GW dev eth0 || true
+          ip route add 192.168.3.22/32 via $ETH0_GW dev eth0 || true
+          ip route add 192.168.3.24/32 via $ETH0_GW dev eth0 || true
+          ip route add 192.168.3.26/32 via $ETH0_GW dev eth0 || true
+          ip route del default via $ETH0_GW dev eth0 || true
+        securityContext:
+          capabilities:
+            add:
+            - NET_ADMIN
+      containers:
+      - name: lidarr
+        image: ghcr.io/linuxserver/lidarr:3.1.6.5079-ls52@sha256:d5d36bde027db0f0a220998405133b91f2e0bb72126a581677457c05a251d6e4
+        ports:
+        - containerPort: 8686
+          name: http
+        env:
+        - name: PUID
+          value: "1000"
+        - name: PGID
+          value: "997"
+        - name: TZ
+          value: US/Pacific
+        volumeMounts:
+        - name: config
+          mountPath: /config
+        - name: media
+          mountPath: /media
+        livenessProbe:
+          httpGet:
+            path: /ping
+            port: 8686
+          initialDelaySeconds: 60
+          periodSeconds: 30
+          timeoutSeconds: 10
+        readinessProbe:
+          httpGet:
+            path: /ping
+            port: 8686
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+        resources:
+          limits:
+            cpu: "2"
+            memory: 2Gi
+          requests:
+            cpu: 500m
+            memory: 512Mi
+      volumes:
+      - name: config
+        persistentVolumeClaim:
+          claimName: lidarr-config
+      - name: media
+        persistentVolumeClaim:
+          claimName: media-downloads
+      dnsPolicy: None
+      dnsConfig:
+        nameservers:
+        - 192.168.3.254
+        - 10.96.0.10
+        searches:
+        - media.svc.cluster.local
+        - svc.cluster.local
+        - cluster.local
+        options:
+        - name: ndots
+          value: "5"
