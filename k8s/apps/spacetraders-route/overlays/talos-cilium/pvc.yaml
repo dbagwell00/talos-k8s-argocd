@@ -1,6 +1,9 @@
 # The warp-only table takes ~1.5-2 h to build and is ~4 GB for the
 # s60_tank4000 profile; it is written one source at a time so a restart keeps
-# what is done. Reset day: a new season id archives it and the build restarts.
+# what is done. A rebuild is written next to the old table, so allow for two.
+# Reset day: st-route exits and deletes the old universe's tables on start. If
+# this volume fills up, check /status: total_sources above the systems count
+# means two universes got merged (2026-12-13), not that the disk is too small.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
