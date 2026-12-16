@@ -28,16 +28,16 @@ spec:
   resources:
     requests:
       cpu: 200m
-      memory: 512Mi
-    limits:
       memory: 2Gi
+    limits:
+      memory: 6Gi
 
   postgresql:
     parameters:
       max_connections: "200"
-      shared_buffers: "256MB"
+      shared_buffers: "1536MB"
       # The 4MB default spilled ~2.5TB of sorts/hashes to temp files on this
-      # RBD volume. Per sort/hash node, so keep it well under the 2Gi limit.
+      # RBD volume. Per sort/hash node, so keep it well under the 6Gi limit.
       work_mem: "32MB"
       # Log queries that still spill more than this.
       log_temp_files: "64MB"
