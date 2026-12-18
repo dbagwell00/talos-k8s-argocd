@@ -29,6 +29,7 @@ spec:
         # hermes-config is not a hashed ConfigMap: changing this rolls the pod
         # so the init container copies the new model settings.
         hermes/model: qwen4-35b-a3b@192.168.1.55:18020
+        hermes/config-rev: "ha-camera-1"
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -72,6 +73,7 @@ spec:
           install -o 10000 -g 10000 -m 0755 /skill/st_experiment_watch.py /opt/data/scripts/st_experiment_watch_check.py
           install -o 10000 -g 10000 -m 0755 /skill/st_trip_autopsy.py "$d/scripts/st_trip_autopsy.py"
           install -o 10000 -g 10000 -m 0755 /skill/st_trip_autopsy.py /opt/data/scripts/st_trip_autopsy_check.py
+          install -o 10000 -g 10000 -m 0755 /ha-camera/ha_camera_in.py /ha-camera/ha_camera_out.py /opt/data/scripts/
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -88,6 +90,9 @@ spec:
           readOnly: true
         - name: skill-homelab
           mountPath: /skill-homelab
+          readOnly: true
+        - name: ha-camera
+          mountPath: /ha-camera
           readOnly: true
       containers:
       - name: hermes
@@ -134,3 +139,6 @@ spec:
       - name: skill-homelab
         configMap:
           name: hermes-skill-homelab
+      - name: ha-camera
+        configMap:
+          name: hermes-ha-camera

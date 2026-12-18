@@ -23,3 +23,19 @@ data:
       base_url: http://192.168.1.55:18020/v1
       api_key: none
       context_length: 74752
+    # Camera alerts from Home Assistant. The route runs ha_camera_in.py (fetches
+    # the snapshot, spools it), then fires the script-only `camera-alerts` job,
+    # which delivers it. No model call. Needs WEBHOOK_SECRET in Vault
+    # secret/hermes/agent; Home Assistant sends it as X-Gitlab-Token.
+    platforms:
+      webhook:
+        enabled: true
+        extra:
+          port: 8644
+          rate_limit: 30
+          max_body_bytes: 16384
+          routes:
+            ha-camera:
+              script: ha_camera_in.py
+              prompt: "{title}"
+              cron_job: camera-alerts

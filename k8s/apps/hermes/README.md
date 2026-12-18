@@ -5,12 +5,13 @@ gateway mode on `talos-cilium`. You talk to it over Telegram. Its model is a loc
 (`qwen4-35b-a3b`, Qwen4-35B-A3B served by NInfer on 192.168.1.55:18020) outside the cluster, so no prompt or reply goes to a hosted
 LLM. Telegram does carry the chat itself, and bot chats are not end-to-end encrypted.
 
-It does three things:
+It does four things:
 
 - answers questions in chat
 - reports on the SpaceTraders agents (P&L, credits, leaderboard, logs, open problems): skill `spacetraders-ops`, plus the hourly `st-problems` job
 - watches the homelab (Samba/CTDB/CephFS/Ceph on the Proxmox hosts, SpaceTraders pods):
   skill `homelab-health`, plus two scheduled jobs
+- passes on Home Assistant's camera alerts, with a picture
 
 ## Security model
 
@@ -21,7 +22,7 @@ container is treated as hostile and every boundary is enforced outside it:
 Telegram ──(outbound long-poll only)──┐
                                       │
                     ┌─────────────────┴───────────────┐
- Qwen (ninfer) ◀────│  hermes pod                     │  no Service, ingress default-deny,
+ Qwen (ninfer) ◀────│  hermes pod                     │  one webhook, else default-deny,
  :8080              │  no SA token, minimal caps,     │  DNS answers only for Telegram
                     │  egress allowlist (CNP)         │  and st-readonly
                     └─────────────────┬───────────────┘
@@ -34,11 +35,12 @@ Telegram ──(outbound long-poll only)──┐
                                 (2 streams) (11 queries)  (public, no token)
 ```
 
-- **No inbound path.** Telegram is polled outbound. Hermes's API server binds loopback
+- **One inbound path:** `POST http://192.168.4.127/webhooks/ha-camera`, from Home Assistant's
+  address only, with a shared secret (see [Camera alerts](#camera-alerts)). Telegram is polled outbound. Hermes's API server binds loopback
   only, and the web dashboard is off. For the TUI:
   `kubectl -n hermes exec -it deploy/hermes -- hermes`.
 - **Egress allowlist** ([`network-policy.yaml`](overlays/talos-cilium/network-policy.yaml)):
-  Telegram, Qwen, and `st-readonly`, nothing else. The DNS proxy refuses every other name,
+  Telegram, Qwen, `st-readonly`, and single Frigate snapshots from Home Assistant, nothing else. The DNS proxy refuses every other name,
   which also closes DNS as an exfiltration path. So web search, `pip install`, and the skill
   hub don't work; that's deliberate.
 - **No write path to anything it monitors.** The agents' control APIs carry
@@ -58,6 +60,7 @@ Telegram ──(outbound long-poll only)──┐
 |---|---|
 | Model, provider, context length | [`configmap.yaml`](overlays/talos-cilium/configmap.yaml) |
 | Telegram bot token + allowed user IDs | Vault `secret/hermes/agent` (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USERS`) |
+| Webhook shared secret | Same Vault path, `WEBHOOK_SECRET` |
 | Skills | [`overlays/talos-cilium/skills/`](overlays/talos-cilium/skills/) |
 | Gateway routes | [`st-readonly-configmap.yaml`](overlays/talos-cilium/st-readonly-configmap.yaml) |
 
@@ -144,6 +147,24 @@ What each job sends:
   `idle-verdicts.jsonl`).
   Verdicts accumulate in `/opt/data/cron/trip-autopsy/verdicts.jsonl`. With Qwen down it
   still sends the agents' own numbers and tags.
+
+## Camera alerts
+
+```
+Home Assistant ──POST──▶ webhook ha-camera ──▶ ha_camera_in.py ──▶ spool ──▶ camera-alerts job ──▶ Telegram
+                                                 │ GET snapshot
+                                                 └──▶ Home Assistant
+```
+
+Script-only, so it works with Qwen down. The job has to exist (it lives on the PVC):
+
+```sh
+$H cron create "every 1m" --no-agent --script ha_camera_out.py --name camera-alerts --deliver telegram:<chat_id>
+```
+
+The webhook starts the job at once. The one-minute schedule only catches an alert that arrived
+while the previous one was still sending. To rotate the secret, change `WEBHOOK_SECRET` in Vault
+and `hermes_webhook_secret` in Home Assistant's `secrets.yaml`, then restart both.
 
 ## Operating notes
 

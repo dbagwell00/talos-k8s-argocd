@@ -1,0 +1,22 @@
+# The only way into the hermes pod: Home Assistant (192.168.1.37) posting camera
+# alerts. Cilium drops every other source address at the load balancer, the
+# network policy allows only POST /webhooks/ha-camera, and Hermes checks the
+# shared secret.
+apiVersion: v1
+kind: Service
+metadata:
+  name: hermes-webhook
+  namespace: hermes
+  annotations:
+    io.cilium/lb-ipam-ips: "192.168.4.127"
+spec:
+  type: LoadBalancer
+  loadBalancerSourceRanges:
+  - 192.168.1.37/32
+  selector:
+    app: hermes
+  ports:
+  - name: webhook
+    port: 80
+    targetPort: 8644
+    protocol: TCP
