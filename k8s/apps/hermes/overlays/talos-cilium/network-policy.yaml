@@ -7,6 +7,8 @@
 #     SpaceTraders agents, their logs, and the public SpaceTraders API
 #   - Telegram's Bot API on 443, by FQDN plus the 149.154.160.0/20 block
 #     Hermes falls back to when DNS fails
+#   - camera alerts: in, POST /webhooks/ha-camera only; out, GET of one
+#     notification snapshot at a time from Home Assistant
 #
 # Everything else is dropped: the internet in general, the LAN, the cluster,
 # and the kube-apiserver. Hermes's web search, `pip install`, and skill-hub
@@ -20,10 +22,21 @@ spec:
   endpointSelector:
     matchLabels:
       app: hermes
-  # An empty rule allows nothing but puts the endpoint in ingress default-deny.
+  # Any ingress rule puts the endpoint in default-deny for everything else.
   # `kubectl exec` goes through the kubelet, not the pod network, so it still works.
+  # `world`, not a CIDR: the LoadBalancer SNATs, so the sender's address is gone by
+  # here. webhook-service.yaml limits the source to Home Assistant before that.
   ingress:
-  - {}
+  - fromEntities:
+    - world
+    toPorts:
+    - ports:
+      - port: "8644"
+        protocol: TCP
+      rules:
+        http:
+        - method: POST
+          path: /webhooks/ha-camera
   egress:
   - toEndpoints:
     - matchLabels:
@@ -55,6 +68,17 @@ spec:
     - ports:
       - port: "18020"
         protocol: TCP
+  # Home Assistant: one Frigate snapshot by event id, nothing else on it.
+  - toCIDR:
+    - 192.168.1.37/32
+    toPorts:
+    - ports:
+      - port: "8123"
+        protocol: TCP
+      rules:
+        http:
+        - method: GET
+          path: /api/frigate/notifications/[0-9]+\.[0-9]+-[a-z0-9]+/snapshot\.jpg
   # GET enforced at L7 as well as in the gateway itself.
   - toEndpoints:
     - matchLabels:
