@@ -1,6 +1,6 @@
 ---
 name: homelab-health
-description: Health of the whole homelab — Proxmox hosts, Samba/SMB, CTDB, CephFS, Ceph capacity, PCIe errors, Blue Iris recording per camera, Jellyfin (disk, VPN, metadata), Home Assistant, Pi-hole, Vault (sealed?), Bitwarden, the registry, TLS certs, pods on both Kubernetes clusters, Velero backups, External Secrets sync, Argo CD apps, UniFi firmware upgrades, and the SpaceTraders Postgres, Redis, and agents. Use when the user asks whether anything in the homelab is broken or healthy, about any of those services, or about a homelab watch alert.
+description: Health of the whole homelab — Proxmox hosts, Samba/SMB, CTDB, CephFS, Ceph capacity, PCIe errors, Jellyfin (disk, VPN, metadata), Home Assistant, Pi-hole, Vault (sealed?), Bitwarden, the registry, TLS certs, pods on both Kubernetes clusters, Velero backups, External Secrets sync, Argo CD apps, UniFi firmware upgrades, and the SpaceTraders Postgres, Redis, and agents. Use when the user asks whether anything in the homelab is broken or healthy, about any of those services, or about a homelab watch alert.
 version: 1.0.0
 metadata:
   hermes:
@@ -39,12 +39,6 @@ The checks come from real incidents on this cluster:
 - **Ceph OSDs** (32 HDDs, no flash DB/WAL): down/out, slow ops per daemon, and
   15-min apply latency per OSD against the cluster median. Slow OSDs have
   preceded past Samba incidents.
-- **Blue Iris cameras.** Blue Iris records every camera continuously to
-  CephFS. A camera with no write for 5 minutes has stopped streaming or
-  recording. Also watched: old files stuck in `new/` (rotation to `stored/`
-  broken). The per-camera bitrate and the time of the last alert image are
-  in the report; no alerts just means nothing triggered, so it isn't flagged. Camera names: AptDoor, BDPTZ, BPTZ, BackDoor,
-  DPTZ, FWide, FrontDoor, GWide, IGW, SWide.
 - **PCIe errors.** Correctable AER lines in each host's kernel log.
   prox01's NVMe link (`c6:00.0`) logs several a second; that flood once
   filled Jellyfin's disk.
@@ -54,7 +48,7 @@ The checks come from real incidents on this cluster:
   10 min, so a tunnel down 20+ min, or reconnecting more than 3x a day,
   means the watchdog isn't coping. Also flagged: 10+ failed metadata
   lookups in an hour.
-- **Services** (blackbox probes): Home Assistant, Blue Iris web, Pi-hole
+- **Services** (blackbox probes): Home Assistant, Pi-hole
   (resolving *and* still blocking), Vault (a sealed Vault means no secret
   syncs anywhere; it needs a manual unseal), Bitwarden, the registry, and
   TLS expiry on the `*.dlb.im` certs.

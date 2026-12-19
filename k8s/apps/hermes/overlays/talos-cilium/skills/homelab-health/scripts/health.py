@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Homelab health: Proxmox Samba/CTDB/CephFS/Ceph, PCIe errors, Blue Iris
-recording, Jellyfin (disk, VPN, metadata), the
+"""Homelab health: Proxmox Samba/CTDB/CephFS/Ceph, PCIe errors,
+Jellyfin (disk, VPN, metadata), the
 Home Assistant / Pi-hole / Vault / Bitwarden / registry endpoints, pods on both
 clusters, backups, secret sync, Argo CD, UniFi firmware flashes, and the
 SpaceTraders pods.
@@ -9,8 +9,8 @@ Reads only the st-readonly gateway's fixed Prometheus queries plus the two
 agents' health views; holds no credentials and changes nothing.
 
 If Prometheus itself is unreachable, it says so loudly ("monitoring BLIND")
-and lists what is NOT being checked, then still runs the Proxmox / Jellyfin /
-Blue Iris checks from the hosts' node-exporters directly (st-readonly
+and lists what is NOT being checked, then still runs the Proxmox / Jellyfin
+checks from the hosts' node-exporters directly (st-readonly
 /node/<host>). On 2026-11-13 a dead Prometheus hid a real Samba/CephFS
 incident for 28h behind a one-line "query failed (502)".
 
@@ -47,8 +47,6 @@ HINT = {
     "recovery_loop": "CTDB recovery loop; usually a host that can't read the recovery lock on CephFS",
     "cores": "smbd panic storm, often ctdbd unreachable after a switch flap (03:20-04:00 = UniFi firmware upgrade); watch / on that host",
     "nmbd": "NetBIOS only, SMB unaffected; `systemctl start nmbd` on that host",
-    "camera": "check the camera's feed in the Blue Iris UI (http://192.168.1.44:8081); a dead camera, a network drop, or Blue Iris itself stopped",
-    "bi_rotation": "Blue Iris didn't move it to stored/; check Blue Iris clip storage settings, or move/delete the file by hand",
     "jf_disk": "on prox01: `pct exec 109 -- du -xh -d1 /var | sort -rh`; last time it was /var/log (rsyslog imklog copying the host's kernel log)",
     "jf_vpn": "on prox01: `pct exec 109 -- nordvpn status`; the watchdog (`journalctl -t nordvpn-watchdog`) should reconnect within 10 min; by hand: `nordvpn disconnect && nordvpn connect`",
     "jf_meta": "metadata lookups need the VPN; after fixing it, run 'Search for missing metadata' on the Movies and Shows libraries",
@@ -59,7 +57,6 @@ HINT = {
 # blackbox `service` label -> (severity when down, what it means)
 PROBES = {
     "homeassistant": ("CRIT", "Home Assistant (192.168.1.37:8123) not answering"),
-    "blueiris": ("CRIT", "Blue Iris web server (192.168.1.44:8081) not answering"),
     "pihole-dns": ("CRIT", "Pi-hole (192.168.1.231) not resolving DNS"),
     "pihole-blocking": ("WARN", "Pi-hole answers but no longer blocks ads"),
     "pihole-web": ("WARN", "Pi-hole web UI not answering"),
@@ -68,7 +65,6 @@ PROBES = {
     "bitwarden": ("WARN", "Bitwarden (bw.dlb.im) not answering"),
 }
 SKIP_NS = {"spacetraders", "spacetraders-erl"}  # covered by the SpaceTraders block
-CAM_STALE = 300          # s without a write before a camera counts as not recording
 
 
 def host(inst):
@@ -84,7 +80,7 @@ BLIND = False  # set when Prometheus is unreachable; prom() then fails fast
 
 # What only Prometheus can tell us; listed in the BLIND alert so it's clear what isn't checked.
 BLIND_SKIPPED = ("Kubernetes pods/PVCs on both clusters, Velero backups, Argo CD, ESO, "
-                 "service probes (Home Assistant, Pi-hole, Vault, Bitwarden, Blue Iris web), "
+                 "service probes (Home Assistant, Pi-hole, Vault, Bitwarden), "
                  "TLS certs, Ceph OSD latency, CTDB recovery history, host disk space, SpaceTraders")
 
 
@@ -148,7 +144,7 @@ def evaluate():
         reached = sum(1 for v in up.values() if v >= 1)
         bad("prometheus", "CRIT",
             f"monitoring BLIND: Prometheus unreachable ({e}). NOT being checked: {BLIND_SKIPPED}. "
-            + (f"Proxmox, Jellyfin and Blue Iris checks below come straight from {reached}/{len(HOSTS)} hosts."
+            + (f"Proxmox and Jellyfin checks below come straight from {reached}/{len(HOSTS)} hosts."
                if reached else "The hosts' node-exporters didn't answer either, so nothing could be checked."))
         if not reached:
             return P, F
@@ -336,42 +332,6 @@ def evaluate():
     if "cephfs-data" in pools:
         F.append(f"CephFS data {100 * pools['cephfs-data']:.0f}% used, "
                  f"{avail.get('cephfs-data', 0) / 1e12:.0f} TB free")
-
-    # ---- Blue Iris (clips on CephFS) ---------------------------------------------
-    try:
-        # skip unlabeled series: an empty listing (CephFS hung) once produced camera=""
-        if BLIND:  # raw last-write gauge from the hosts; newest across hosts, no bitrate
-            last = {}
-            for m, v in by.get("homelab_blueiris_camera_last_write_seconds", []):
-                if m.get("camera"):
-                    last[m["camera"]] = max(last.get(m["camera"], 0), v)
-            ages, rates = {c: now - t for c, t in last.items()}, {}
-        else:
-            ages = {m["camera"]: v for m, v in prom("bi_camera_age") if m.get("camera")}
-            rates = {m["camera"]: v for m, v in prom("bi_bitrate") if m.get("camera")}
-    except Exception as e:
-        ages, rates = {}, {}
-        bad("bi_metrics", "WARN", f"Blue Iris metrics unavailable ({e})")
-    if not ages and "bi_metrics" not in P:
-        bad("bi_none", "CRIT", "no Blue Iris recordings seen on CephFS at all", "camera")
-    stale = sorted(c for c, a in ages.items() if a > CAM_STALE)
-    for c in stale:
-        bad(f"cam:{c}", "CRIT", f"camera {c} stopped recording ({int(ages[c] / 60)} min since last write)", "camera")
-    if ages:
-        F.append(f"Blue Iris: {len(ages) - len(stale)}/{len(ages)} cameras recording"
-                 + (f" ({', '.join(f'{c} {8 * r / 1e6:.1f} Mb/s' for c, r in sorted(rates.items()))})" if rates else ""))
-    now_s = time.time()
-    last_alert = max((v for _, v in by.get("homelab_blueiris_alert_last_seconds", [])), default=None)
-    # Alert images only appear when something triggers, so a quiet day is normal: a fact, not a problem.
-    if last_alert:
-        mins = int((now_s - last_alert) / 60)
-        F.append(f"Blue Iris last alert {mins} min ago" if mins < 120 else f"Blue Iris last alert {mins // 60}h ago")
-    elif last_alert is not None:
-        F.append("Blue Iris: no alerts in the last 24h")
-    oldest = min((v for _, v in by.get("homelab_blueiris_new_oldest_seconds", []) if v > 0), default=None)
-    if oldest and now_s - oldest > 2 * 86400:
-        since = datetime.fromtimestamp(oldest).astimezone().strftime("%b %-d")
-        bad("bi_rotation", "WARN", f"a Blue Iris segment from {since} is still in new/", "bi_rotation")
 
     if BLIND:  # everything below needs Prometheus; the BLIND alert already lists it
         return P, F
@@ -584,6 +544,9 @@ def check():
             state = json.load(fh)
     except Exception:
         state = {}
+    # Blue Iris was retired 2026-12-18: forget its open problems without a "resolved" message.
+    state = {k: v for k, v in state.items()
+             if not k.startswith(("cam:", "bi_")) and k not in ("probe:blueiris", "probe_missing:blueiris")}
     now = time.time()
     out_new, out_still, out_done = [], [], []
     for k, (sev, text) in P.items():

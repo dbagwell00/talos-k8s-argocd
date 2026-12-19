@@ -151,19 +151,21 @@ What each job sends:
 ## Camera alerts
 
 ```
-Home Assistant ──POST──▶ webhook ha-camera ──▶ ha_camera_in.py ──▶ spool ──▶ camera-alerts job ──▶ Telegram
+Home Assistant ──POST──▶ webhook ha-camera ──▶ ha_camera_in.py ──▶ spool ──▶ camera-alerts jobs ──▶ Telegram
                                                  │ GET snapshot
                                                  └──▶ Home Assistant
 ```
 
-Script-only, so it works with Qwen down. The job has to exist (it lives on the PVC):
+Script-only, so it works with Qwen down. Both jobs have to exist (they live on the PVC):
 
 ```sh
-$H cron create "every 1m" --no-agent --script ha_camera_out.py --name camera-alerts --deliver telegram:<chat_id>
+$H cron create "0 4 * * *" --no-agent --script ha_camera_out.py --name camera-alerts       --deliver telegram:<chat_id>
+$H cron create "* * * * *" --no-agent --script ha_camera_out.py --name camera-alerts-sweep --deliver telegram:<chat_id>
 ```
 
-The webhook starts the job at once. The one-minute schedule only catches an alert that arrived
-while the previous one was still sending. To rotate the secret, change `WEBHOOK_SECRET` in Vault
+The webhook starts `camera-alerts` at once. `camera-alerts-sweep` catches anything that arrived while
+it was still sending. Keep them separate: in a single every-minute job, an alert landing in the same
+second as the scheduled run left a 5-minute fire claim and was held back. To rotate the secret, change `WEBHOOK_SECRET` in Vault
 and `hermes_webhook_secret` in Home Assistant's `secrets.yaml`, then restart both.
 
 ## Operating notes
