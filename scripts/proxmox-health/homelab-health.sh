@@ -17,13 +17,10 @@
 #                              but returns EACCES, killing the CTDB lock.
 #   samba cores                a panic storm wrote 41 GB of cores in 7 min.
 #   ceph health checks         SLOW_OPS etc. (the mgr prometheus module is off).
-#   ceph capacity              per-pool fill; Blue Iris alone stores ~86 TB on CephFS.
-#   blue iris recording        Blue Iris (VM 107) records every camera continuously
-#                              to CephFS in hourly .bvr segments. The open segment's
-#                              mtime advances while the camera streams, so its age
-#                              is "stopped streaming / not recording" with no BI
-#                              login. Also: alert JPEGs (AI/motion still firing) and
-#                              files stuck in new/ (rotation to stored/ broken).
+#   ceph capacity              per-pool fill; camera footage is most of CephFS.
+#   frigate recording          Frigate (LXC 108) writes a ~10 s clip per camera to CephFS
+#                              all day. The age of a camera's newest clip is "stopped
+#                              streaming / not recording", with no Frigate login.
 #   pcie aer                   correctable PCIe error lines in the kernel log; prox01's
 #                              NVMe link logs ~7/s, and they filled jellyfin-ct's disk.
 #   jellyfin (CT 109)          only on the host that owns the CT. Root disk (99% full
@@ -125,25 +122,17 @@ if [ $rc -eq 0 ] && [ -n "$cj" ]; then
   fi
 fi
 
-# --- Blue Iris recordings on CephFS -------------------------------------------
-bi=/mnt/cephfs/blueiris
-if timeout -k 1 $T test -d "$bi/new"; then
-  listing=$(timeout -k 1 15 find "$bi/new" -maxdepth 1 -type f -name '*.bvr' -printf '%T@ %s %f\n' 2>/dev/null)
-  help homelab_blueiris_camera_last_write_seconds "Unix mtime of the camera's newest .bvr segment in new/."
-  help homelab_blueiris_camera_segment_bytes "Size of the camera's newest .bvr segment (grows while recording)."
-  # newest segment per camera: file name is <CAMERA>.<YYYYMMDD_HHMMSSZ>.bvr
-  # (NF < 3: an empty listing is one blank line, which would emit camera="")
-  awk 'NF >= 3 { split($3, a, "."); cam = a[1];
-         if (!(cam in t) || $1 > t[cam]) { t[cam] = $1; sz[cam] = $2 } }
-       END { for (c in t) {
-         printf "homelab_blueiris_camera_last_write_seconds{camera=\"%s\"} %d\n", c, t[c];
-         printf "homelab_blueiris_camera_segment_bytes{camera=\"%s\"} %d\n", c, sz[c] } }' <<<"$listing"
-  help homelab_blueiris_new_files "Segments in new/ (normally ~1-2 per camera)."
-  m "homelab_blueiris_new_files $(grep -c . <<<"$listing")"
-  help homelab_blueiris_new_oldest_seconds "Unix mtime of the oldest segment in new/; old = rotation to stored/ stuck."
-  m "homelab_blueiris_new_oldest_seconds $(awk 'NR==1||$1<min{min=$1} END{printf "%d", min+0}' <<<"$listing")"
-  help homelab_blueiris_alert_last_seconds "Unix mtime of the newest alert image (AI/motion triggers firing)."
-  m "homelab_blueiris_alert_last_seconds $(timeout -k 1 15 find "$bi/alerts" -maxdepth 1 -type f -mmin -1440 -printf '%T@\n' 2>/dev/null | sort -n | tail -1 | cut -d. -f1 | grep . || echo 0)"
+# --- Frigate recordings on CephFS ---------------------------------------------
+# recordings/<UTC date>/<UTC hour>/<camera>/<MM.SS>.mp4. Each new clip moves the
+# camera directory's mtime, so this stats directories and never lists the clips.
+# Two hours, because a new hour starts empty.
+fr=/mnt/cephfs/frigate/recordings
+dirs=$(timeout -k 1 $T find "$fr/$(date -u +%Y-%m-%d/%H)" "$fr/$(date -u -d '1 hour ago' +%Y-%m-%d/%H)" \
+  -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' 2>/dev/null)
+if [ -n "$dirs" ]; then
+  help homelab_frigate_camera_last_write_seconds "Unix time of the camera's newest Frigate recording."
+  awk 'NF == 2 && $1 > t[$2] { t[$2] = $1 }
+       END { for (c in t) printf "homelab_frigate_camera_last_write_seconds{camera=\"%s\"} %d\n", c, t[c] }' <<<"$dirs"
 fi
 
 # --- PCIe AER -------------------------------------------------------------------

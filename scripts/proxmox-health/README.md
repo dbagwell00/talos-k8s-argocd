@@ -22,11 +22,8 @@ account. That's why the homelab watch needs no SSH access to the hosts.
 | `homelab_cephfs_mounted`, `homelab_cephfs_readable` | **Evicted CephFS**: still mounted, but returns EACCES, so CTDB loses its recovery lock |
 | `homelab_samba_core_files_5m`, `homelab_samba_core_bytes` | **Panic storms** (41 GB of cores in 7 min on 2026-09-09) |
 | `homelab_ceph_health_status`, `homelab_ceph_health_check{check,severity}` | Ceph health (SLOW_OPS etc.); the mgr prometheus module is off |
-| `homelab_ceph_raw_used_ratio`, `homelab_ceph_pool_{used_ratio,max_avail_bytes,stored_bytes}{pool}` | Capacity. Blue Iris keeps about 86 TB on `cephfs-data` |
-| `homelab_blueiris_camera_last_write_seconds{camera}` | **Camera stopped streaming or recording.** Blue Iris (VM 107) records continuously to `/mnt/cephfs/blueiris/new/` in hourly `.bvr` segments, and the open segment's mtime advances while the camera streams. No Blue Iris login needed. |
-| `homelab_blueiris_camera_segment_bytes{camera}` | Per-camera bitrate, via `rate()` |
-| `homelab_blueiris_alert_last_seconds` | AI/motion alerts still firing (`alerts/` JPEGs) |
-| `homelab_blueiris_new_files`, `homelab_blueiris_new_oldest_seconds` | Rotation from `new/` to `stored/` stuck |
+| `homelab_ceph_raw_used_ratio`, `homelab_ceph_pool_{used_ratio,max_avail_bytes,stored_bytes}{pool}` | Capacity |
+| `homelab_frigate_camera_last_write_seconds{camera}` | **Camera stopped streaming or recording.** Frigate (LXC 108) writes a ~10 s clip per camera to `/mnt/cephfs/frigate/recordings/` all day. Covers the current and previous hour, so use `max_over_time(…[7d])` to keep seeing a camera that stopped. No Frigate login needed. |
 | `homelab_pcie_aer_lines_5m` | Correctable PCIe errors; prox01's NVMe link (`c6:00.0`) logs ~7/s |
 | `homelab_jellyfin_{ct_running,up,rootfs_free_ratio}` | Jellyfin (LXC 109) up, and its root disk (99% full on 2026-10-30). Only on the host that owns CT 109 |
 | `homelab_jellyfin_vpn_handshake_seconds`, `homelab_jellyfin_wan_ok`, `homelab_jellyfin_watchdog_reconnects_24h` | Its NordVPN tunnel, its only way out (dead for 77 days until 2026-10-30), and the in-CT `nordvpn-watchdog` timer's reconnects |

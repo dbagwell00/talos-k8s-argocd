@@ -24,22 +24,22 @@ spec:
 apiVersion: monitoring.coreos.com/v1
 kind: Probe
 metadata:
-  name: blueiris
+  name: frigate
   namespace: monitoring
   labels:
     release: prometheus-talos-cilium
 spec:
   jobName: blackbox
   interval: 60s
-  module: http_up_or_401
+  module: http_selfsigned_up_or_401
   prober:
     url: blackbox-exporter.monitoring.svc:9115
   targets:
     staticConfig:
       labels:
-        service: blueiris
+        service: frigate
       static:
-      - http://192.168.1.44:8081/
+      - https://192.168.1.50:8971/api/version
 ---
 apiVersion: monitoring.coreos.com/v1
 kind: Probe

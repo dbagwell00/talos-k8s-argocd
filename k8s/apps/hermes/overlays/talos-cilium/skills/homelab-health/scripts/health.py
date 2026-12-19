@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Homelab health: Proxmox Samba/CTDB/CephFS/Ceph, PCIe errors,
-Jellyfin (disk, VPN, metadata), the
+"""Homelab health: Proxmox Samba/CTDB/CephFS/Ceph, PCIe errors, Frigate
+recording, Jellyfin (disk, VPN, metadata), the
 Home Assistant / Pi-hole / Vault / Bitwarden / registry endpoints, pods on both
 clusters, backups, secret sync, Argo CD, UniFi firmware flashes, and the
 SpaceTraders pods.
@@ -9,8 +9,8 @@ Reads only the st-readonly gateway's fixed Prometheus queries plus the two
 agents' health views; holds no credentials and changes nothing.
 
 If Prometheus itself is unreachable, it says so loudly ("monitoring BLIND")
-and lists what is NOT being checked, then still runs the Proxmox / Jellyfin
-checks from the hosts' node-exporters directly (st-readonly
+and lists what is NOT being checked, then still runs the Proxmox / Jellyfin /
+Frigate recording checks from the hosts' node-exporters directly (st-readonly
 /node/<host>). On 2026-11-13 a dead Prometheus hid a real Samba/CephFS
 incident for 28h behind a one-line "query failed (502)".
 
@@ -47,6 +47,8 @@ HINT = {
     "recovery_loop": "CTDB recovery loop; usually a host that can't read the recovery lock on CephFS",
     "cores": "smbd panic storm, often ctdbd unreachable after a switch flap (03:20-04:00 = UniFi firmware upgrade); watch / on that host",
     "nmbd": "NetBIOS only, SMB unaffected; `systemctl start nmbd` on that host",
+    "camera": "check its live view in Frigate (https://192.168.1.50:8971); a dead camera, its network, or its stream settings",
+    "frigate": "on prox01: `pct status 108`, then `pct exec 108 -- docker logs --tail 50 frigate`",
     "jf_disk": "on prox01: `pct exec 109 -- du -xh -d1 /var | sort -rh`; last time it was /var/log (rsyslog imklog copying the host's kernel log)",
     "jf_vpn": "on prox01: `pct exec 109 -- nordvpn status`; the watchdog (`journalctl -t nordvpn-watchdog`) should reconnect within 10 min; by hand: `nordvpn disconnect && nordvpn connect`",
     "jf_meta": "metadata lookups need the VPN; after fixing it, run 'Search for missing metadata' on the Movies and Shows libraries",
@@ -57,6 +59,7 @@ HINT = {
 # blackbox `service` label -> (severity when down, what it means)
 PROBES = {
     "homeassistant": ("CRIT", "Home Assistant (192.168.1.37:8123) not answering"),
+    "frigate": ("CRIT", "Frigate (192.168.1.50:8971) not answering"),
     "pihole-dns": ("CRIT", "Pi-hole (192.168.1.231) not resolving DNS"),
     "pihole-blocking": ("WARN", "Pi-hole answers but no longer blocks ads"),
     "pihole-web": ("WARN", "Pi-hole web UI not answering"),
@@ -65,6 +68,8 @@ PROBES = {
     "bitwarden": ("WARN", "Bitwarden (bw.dlb.im) not answering"),
 }
 SKIP_NS = {"spacetraders", "spacetraders-erl"}  # covered by the SpaceTraders block
+
+CAM_STALE = 300          # s without a new clip before a camera counts as not recording
 
 
 def host(inst):
@@ -80,7 +85,7 @@ BLIND = False  # set when Prometheus is unreachable; prom() then fails fast
 
 # What only Prometheus can tell us; listed in the BLIND alert so it's clear what isn't checked.
 BLIND_SKIPPED = ("Kubernetes pods/PVCs on both clusters, Velero backups, Argo CD, ESO, "
-                 "service probes (Home Assistant, Pi-hole, Vault, Bitwarden), "
+                 "service probes (Home Assistant, Pi-hole, Vault, Bitwarden, Frigate web), "
                  "TLS certs, Ceph OSD latency, CTDB recovery history, host disk space, SpaceTraders")
 
 
@@ -144,7 +149,7 @@ def evaluate():
         reached = sum(1 for v in up.values() if v >= 1)
         bad("prometheus", "CRIT",
             f"monitoring BLIND: Prometheus unreachable ({e}). NOT being checked: {BLIND_SKIPPED}. "
-            + (f"Proxmox and Jellyfin checks below come straight from {reached}/{len(HOSTS)} hosts."
+            + (f"Proxmox, Jellyfin and Frigate recording checks below come straight from {reached}/{len(HOSTS)} hosts."
                if reached else "The hosts' node-exporters didn't answer either, so nothing could be checked."))
         if not reached:
             return P, F
@@ -333,6 +338,26 @@ def evaluate():
         F.append(f"CephFS data {100 * pools['cephfs-data']:.0f}% used, "
                  f"{avail.get('cephfs-data', 0) / 1e12:.0f} TB free")
 
+    # ---- Frigate (recordings on CephFS) ------------------------------------------
+    try:
+        if BLIND:  # raw gauge from the hosts: newest across hosts, last two hours only
+            last = {}
+            for m, v in by.get("homelab_frigate_camera_last_write_seconds", []):
+                last[m["camera"]] = max(last.get(m["camera"], 0), v)
+            cams = {c: now - t for c, t in last.items()}
+        else:  # looks back 7 days, so a camera that stopped doesn't just disappear
+            cams = {m["camera"]: v for m, v in prom("frigate_camera_age") if m.get("camera")}
+        stale = sorted(c for c, a in cams.items() if a > CAM_STALE)
+        if len(stale) == len(cams):  # every camera (or no data): Frigate itself, one message
+            bad("cam_all", "CRIT", "Frigate isn't recording any camera"
+                + (f" (last clip {int(min(cams.values()) / 60)} min ago)" if cams else ""), "frigate")
+        else:
+            for c in stale:
+                bad(f"cam:{c}", "CRIT", f"camera {c} stopped recording ({int(cams[c] / 60)} min since its last clip)", "camera")
+        F.append(f"Frigate: {len(cams) - len(stale)}/{len(cams)} cameras recording")
+    except Exception as e:
+        bad("cam_metrics", "WARN", f"Frigate recording metrics unavailable ({e})")
+
     if BLIND:  # everything below needs Prometheus; the BLIND alert already lists it
         return P, F
 
@@ -348,6 +373,8 @@ def evaluate():
         F.append(f"Services up: {', '.join(up) or 'none'}")
         for m, days in prom("cert_days"):
             svc = m.get("service", "?")
+            if svc == "frigate":  # self-signed, and nothing checks it
+                continue
             if days < 3:
                 bad(f"cert:{svc}", "CRIT", f"TLS cert for {svc} expires in {days:.1f} days")
             elif days < 14:
@@ -544,9 +571,6 @@ def check():
             state = json.load(fh)
     except Exception:
         state = {}
-    # Blue Iris was retired 2026-12-18: forget its open problems without a "resolved" message.
-    state = {k: v for k, v in state.items()
-             if not k.startswith(("cam:", "bi_")) and k not in ("probe:blueiris", "probe_missing:blueiris")}
     now = time.time()
     out_new, out_still, out_done = [], [], []
     for k, (sev, text) in P.items():

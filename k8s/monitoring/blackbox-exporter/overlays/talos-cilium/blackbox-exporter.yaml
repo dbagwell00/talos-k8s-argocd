@@ -1,5 +1,5 @@
 # Blackbox exporter: probes services that have no metrics of their own --
-# the Home Assistant, Pi-hole, and Blue Iris VMs, Vault's seal state, and TLS
+# Home Assistant, Pi-hole, and Frigate, Vault's seal state, and TLS
 # expiry on the *.dlb.im gateways. Targets are in probes.yaml; Prometheus
 # scrapes them through this exporter. Consumers: Grafana, Alertmanager, and
 # Hermes's homelab-health watch.
@@ -17,8 +17,8 @@ data:
         http:
           preferred_ip_protocol: ip4
           follow_redirects: true
-      # Up = the server answers, including "log in first". Blue Iris and the
-      # registry API return 401 to anonymous requests, and no credentials are
+      # Up = the server answers, including "log in first". The
+      # registry API returns 401 to anonymous requests, and no credentials are
       # given to this exporter on purpose.
       http_up_or_401:
         prober: http
@@ -26,6 +26,16 @@ data:
         http:
           preferred_ip_protocol: ip4
           valid_status_codes: [200, 401]
+      # Frigate: self-signed cert on the LAN. Its API answers 401 without a login,
+      # and only while the backend behind its nginx is running.
+      http_selfsigned_up_or_401:
+        prober: http
+        timeout: 10s
+        http:
+          preferred_ip_protocol: ip4
+          valid_status_codes: [200, 401]
+          tls_config:
+            insecure_skip_verify: true
       # /v1/sys/health: 200 active, 429 unsealed standby, 473 perf standby.
       # Sealed is 503 and fails the probe -- which is the point: Vault on
       # talos-mesh uses manual unseal, and while it's sealed ESO can't sync
@@ -75,7 +85,7 @@ spec:
         app.kubernetes.io/name: blackbox-exporter
       annotations:
         # Bump after editing blackbox.yml (read at startup).
-        config-rev: "1"
+        config-rev: "2"
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
