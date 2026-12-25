@@ -1,0 +1,28 @@
+[Unit]
+Description=Kismet, listen-only Wi-Fi sensor on wlan1
+After=network-online.target NetworkManager.service
+Wants=network-online.target kismet-watch.service
+StartLimitIntervalSec=0
+
+[Service]
+User=kismet
+Group=kismet
+StateDirectory=kismet
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/kismet
+Environment=HOME=/var/lib/kismet
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+ExecStartPre=+/usr/local/sbin/kismet-watch-radio
+ExecStart=/usr/bin/kismet --no-ncurses
+Restart=always
+RestartSec=20
+MemoryMax=900M
+CPUQuota=60%
+Nice=10
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

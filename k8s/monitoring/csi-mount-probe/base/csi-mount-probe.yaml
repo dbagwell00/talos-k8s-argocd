@@ -1,0 +1,206 @@
+# csi-mount-probe: is every CSI volume mounted into a pod actually readable?
+#
+# 2026-11-13: an MDS blocklist left CephFS mounts on talos-cilium-2 returning
+# EACCES while the pods using them stayed Ready (one app served errors
+# for 28h), and an SMB "Host is down" left a downloader failing quietly.
+# Kubernetes has no signal for "the volume behind this Ready pod is dead".
+#
+# Every 30 s, on every node, this lists the CSI publish mounts
+# (/var/lib/kubelet/pods/<uid>/volumes/kubernetes.io~csi/<pv>/mount) from the
+# host's mount table and lists each one's root with a 5 s budget. A probe still
+# stuck from the previous round is not re-spawned (a hung CephFS/CIFS mount
+# leaves processes in D state); it is just reported as hung.
+#
+#   csi_mount_healthy{node,uid,volume,fstype}  1 = readable, 0 = error or hung
+#   csi_mount_hung{node,uid,volume,fstype}     1 = the read did not return
+#   csi_mount_probe_last_run_seconds{node}     unix time of the last round
+#   csi_dstate_task_seconds{node,uid,pid,tid,comm,wchan}
+#                                              seconds a thread has been stuck in
+#                                              D state (any thread on the node;
+#                                              uid = owning pod, "" = host)
+#
+# `uid` joins to kube_pod_info{uid}, `volume` (the PV name) to
+# kube_persistentvolume_claim_ref{persistentvolume}.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: csi-mount-probe
+  namespace: monitoring
+data:
+  probe.sh: |
+    #!/bin/sh
+    # busybox sh. Runs forever; busybox httpd serves /www/metrics.
+    mkdir -p /www /tmp/inflight /tmp/rc /tmp/dstate
+    httpd -p 9809 -h /www
+    while true; do
+      out=/www/.metrics.$$
+      {
+        echo "# HELP csi_mount_healthy 1 if the CSI volume mount's root could be listed within 5s."
+        echo "# TYPE csi_mount_healthy gauge"
+        echo "# HELP csi_mount_hung 1 if listing the mount did not return (probe still blocked)."
+        echo "# TYPE csi_mount_hung gauge"
+      } > "$out"
+      # mountinfo: field 5 = mount point; the fstype is the field after "-".
+      awk '{ for (i = 7; i <= NF; i++) if ($i == "-") { print $5, $(i + 1); break } }' /host/proc/1/mountinfo |
+      grep -E '^/var/lib/kubelet/pods/[^/]+/volumes/kubernetes\.io~csi/[^/]+/mount ' |
+      while read -r mp fstype; do
+        uid=${mp#/var/lib/kubelet/pods/}; uid=${uid%%/*}
+        vol=${mp#*/kubernetes.io~csi/}; vol=${vol%/mount}
+        key="${uid}_${vol}"                        # both are [a-z0-9-] already
+        f=/tmp/inflight/$key
+        hung=0
+        pid=
+        [ -f "$f" ] && read -r pid < "$f"
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+          hung=1                                   # still blocked from an earlier round
+        else
+          rm -f "/tmp/rc/$key" "/tmp/rc/$key.err"
+          # busybox ls lstat()s every entry, so a temp file renamed away between
+          # readdir and lstat (e.g. an app's .gateway_state_*.tmp) fails it with
+          # ENOENT. That race isn't a dead volume: ignore errors that are only
+          # ENOENT. Dead CephFS/SMB gives EACCES/EIO/ESTALE/EHOSTDOWN instead.
+          ( ls -a "$mp" > /dev/null 2> "/tmp/rc/$key.err"; rc=$?
+            [ $rc != 0 ] && [ -s "/tmp/rc/$key.err" ] && ! grep -qv 'No such file or directory' "/tmp/rc/$key.err" && rc=0
+            echo $rc > "/tmp/rc/$key" ) &
+          pid=$!
+          echo "$pid" > "$f"
+          i=0
+          while kill -0 "$pid" 2>/dev/null && [ $i -lt 5 ]; do sleep 1; i=$((i + 1)); done
+          kill -0 "$pid" 2>/dev/null && hung=1 || rm -f "$f"
+        fi
+        ok=0 rc=
+        [ -f "/tmp/rc/$key" ] && read -r rc < "/tmp/rc/$key"
+        [ $hung = 0 ] && [ "$rc" = 0 ] && ok=1
+        lbl="node=\"$NODE_NAME\",uid=\"$uid\",volume=\"$vol\",fstype=\"$fstype\""
+        echo "csi_mount_healthy{$lbl} $ok" >> "$out"
+        echo "csi_mount_hung{$lbl} $hung" >> "$out"
+      done
+      # ---- threads stuck in uninterruptible sleep (D state) ----
+      # A mount can stay listable while one thread waits forever on it: on
+      # 2026-11-28 a torrent client's I/O thread sat in D on a CIFS page whose
+      # write never finished (SMB connection cut by a UDM reboot). The mount
+      # still answered `ls`, so csi_mount_healthy stayed 1 for a day while the
+      # pod did nothing and could not be killed. So also list every thread in D,
+      # how long it has been there continuously, the kernel function it waits
+      # in (wchan), and the pod it belongs to (uid from its cgroup; "" = host).
+      # Brief D states are normal I/O: alert on age, not presence.
+      now=$(date +%s)
+      : > /tmp/dstate.seen
+      {
+        echo "# HELP csi_dstate_task_seconds Seconds a thread has been continuously in uninterruptible sleep (D)."
+        echo "# TYPE csi_dstate_task_seconds gauge"
+      } >> "$out"
+      # stat: the state is the first field after the last ")" (comm can hold
+      # spaces and parentheses). Reading stat/wchan/cgroup of a D thread does
+      # not block on its I/O.
+      timeout 20 awk 'FNR == 1 { s = $0; sub(/.*\) /, "", s); if (substr(s, 1, 1) == "D") print FILENAME }' \
+        /host/proc/[0-9]*/task/[0-9]*/stat 2>/dev/null |
+      while read -r st; do
+        p=${st#/host/proc/}; pid=${p%%/*}
+        tid=${st%/stat}; tid=${tid##*/}
+        echo "$tid" >> /tmp/dstate.seen
+        first=
+        [ -f "/tmp/dstate/$tid" ] && read -r first < "/tmp/dstate/$tid"
+        [ -n "$first" ] || { first=$now; echo "$now" > "/tmp/dstate/$tid"; }
+        s=$(cat "$st" 2>/dev/null); comm=${s#*(}; comm=${comm%)*}
+        comm=$(printf '%s' "$comm" | tr -c 'A-Za-z0-9_.:/-' '_')
+        wchan=$(cat "/host/proc/$pid/task/$tid/wchan" 2>/dev/null)
+        case "$wchan" in ''|0) wchan=unknown ;; esac
+        uid=$(grep -oE 'pod[0-9a-f]{8}[-_][0-9a-f]{4}[-_][0-9a-f]{4}[-_][0-9a-f]{4}[-_][0-9a-f]{12}' \
+              "/host/proc/$pid/cgroup" 2>/dev/null | head -1 | sed 's/^pod//; s/_/-/g')
+        echo "csi_dstate_task_seconds{node=\"$NODE_NAME\",uid=\"$uid\",pid=\"$pid\",tid=\"$tid\",comm=\"$comm\",wchan=\"$wchan\"} $((now - first))" >> "$out"
+      done
+      for f in /tmp/dstate/*; do                   # forget threads no longer in D
+        [ -e "$f" ] || continue
+        grep -qx "${f##*/}" /tmp/dstate.seen || rm -f "$f"
+      done
+      {
+        echo "# HELP csi_mount_probe_last_run_seconds Unix time the probe last finished a round."
+        echo "# TYPE csi_mount_probe_last_run_seconds gauge"
+        echo "csi_mount_probe_last_run_seconds{node=\"$NODE_NAME\"} $(date +%s)"
+      } >> "$out"
+      mv "$out" /www/metrics
+      sleep 30
+    done
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: csi-mount-probe
+  namespace: monitoring
+  labels:
+    app: csi-mount-probe
+spec:
+  selector:
+    matchLabels:
+      app: csi-mount-probe
+  template:
+    metadata:
+      labels:
+        app: csi-mount-probe
+      annotations:
+        # The script is read once at start: bump this when probe.sh changes.
+        csi-mount-probe/script-rev: "3"
+    spec:
+      tolerations:
+      - operator: Exists
+      priorityClassName: system-node-critical
+      containers:
+      - name: probe
+        image: busybox:1.36
+        command: ["sh", "/probe/probe.sh"]
+        env:
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        ports:
+        - name: metrics
+          containerPort: 9809
+        # root to read other pods' volume dirs under /var/lib/kubelet; no
+        # privileged mode, no writes to the host (both hostPaths are read-only).
+        # SYS_PTRACE only so /proc/<pid>/task/<tid>/wchan of other processes
+        # reads the real symbol instead of "0"; nothing is traced.
+        securityContext:
+          runAsUser: 0
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+            add: ["DAC_READ_SEARCH", "DAC_OVERRIDE", "SYS_PTRACE"]
+        # No CPU limit: average use is ~1-7m, but each round forks a burst of
+        # processes that tripped CFS throttling (CPUThrottlingHigh) at 100m.
+        resources:
+          requests:
+            cpu: 5m
+            memory: 16Mi
+          limits:
+            memory: 64Mi
+        volumeMounts:
+        - name: probe
+          mountPath: /probe
+        - name: kubelet
+          mountPath: /var/lib/kubelet
+          readOnly: true
+          mountPropagation: HostToContainer
+        - name: host-proc
+          mountPath: /host/proc
+          readOnly: true
+        - name: www
+          mountPath: /www
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: probe
+        configMap:
+          name: csi-mount-probe
+      - name: kubelet
+        hostPath:
+          path: /var/lib/kubelet
+      - name: host-proc
+        hostPath:
+          path: /proc
+      - name: www
+        emptyDir: {}
+      - name: tmp
+        emptyDir: {}

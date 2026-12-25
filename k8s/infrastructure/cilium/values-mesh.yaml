@@ -1,0 +1,89 @@
+# Cilium Helm values for talos-mesh (cluster id 2).
+# Mirrors the live Helm release EXACTLY (chart 1.17.2) so ArgoCD adoption renders
+# an identical agent DaemonSet — no rolling restart, no CNI disruption.
+#
+# Differs from talos-cilium (../values.yaml): clustermesh-joined to talos-cilium,
+# Gateway API (not Cilium ingress), API via Talos KubePrism (localhost:7445),
+# leaner feature set (no egress gateway, no Hubble relay/UI).
+#
+# tls.ca is INTENTIONALLY OMITTED. The CA + all derived/trust certs live only
+# in-cluster (cilium-ca, cilium-clustermesh, clustermesh-apiserver-*-cert,
+# hubble-server-certs). The Application's ignoreDifferences + RespectIgnoreDifferences
+# protect them, so Helm never regenerates or overwrites the hand-made clustermesh
+# trust material (which would break the cross-cluster connection).
+cgroup:
+  autoMount:
+    enabled: false
+  hostRoot: /sys/fs/cgroup
+cluster:
+  id: 2
+  name: talos-mesh
+clustermesh:
+  useAPIServer: true
+  apiserver:
+    replicas: 1
+    tls:
+      # Cilium 1.19 changes the default to `migration` (per-cluster etcd users).
+      # Our Cluster Mesh certs are hand-made (shared CN=remote) and ignored by
+      # ArgoCD, so keep the 1.17/1.18 behaviour explicitly.
+      authMode: legacy
+    service:
+      type: NodePort
+      loadBalancerIP: 192.168.6.15
+      externalIPs:
+      - 192.168.6.20
+      - 192.168.6.22
+      - 192.168.6.24
+    tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+  config:
+    enabled: true
+    clusters:
+    - name: talos-cilium
+      # talos-cilium's clustermesh-apiserver NodePort; must not equal mesh's own
+      # (32379) or mesh's datapath redirects the dial to itself. See values.yaml.
+      port: 30079
+      ips:
+      - 192.168.3.20
+cni:
+  exclusive: false
+gatewayAPI:
+  enabled: true
+  # The GatewayClass + Gateway API CRDs are owned by the talos-mesh-gateway-api
+  # Application (deliberate separation). Don't let Cilium's chart re-render the
+  # GatewayClass — only enable the operator's Gateway controller.
+  gatewayClass:
+    create: "false"
+ipam:
+  mode: kubernetes
+k8sServiceHost: localhost
+k8sServicePort: 7445
+kubeProxyReplacement: true
+l2announcements:
+  enabled: true
+securityContext:
+  capabilities:
+    ciliumAgent:
+    - CHOWN
+    - KILL
+    - NET_ADMIN
+    - NET_RAW
+    - IPC_LOCK
+    - SYS_ADMIN
+    - SYS_RESOURCE
+    - DAC_OVERRIDE
+    - FOWNER
+    - SETGID
+    - SETUID
+    cleanCiliumState:
+    - NET_ADMIN
+    - SYS_ADMIN
+    - SYS_RESOURCE
+
+# See values.yaml: certgen issues/renews hubble-server-certs from cilium-ca.
+hubble:
+  tls:
+    auto:
+      method: cronJob

@@ -1,0 +1,22 @@
+[Unit]
+Description=Forward Kismet alerts to Loki
+After=kismet-watch-sensor.service
+BindsTo=kismet-watch-sensor.service
+StartLimitIntervalSec=0
+
+[Service]
+User=kismet
+Group=kismet
+Environment=HOME=/var/lib/kismet
+ExecStart=/usr/bin/python3 -I /usr/local/lib/kismet-watch.py
+# Going deaf exits non-zero: restart the radio as well.
+ExecStopPost=+/bin/sh -c '[ "$SERVICE_RESULT" = success ] || systemctl --no-block restart kismet-watch-sensor.service'
+Restart=always
+RestartSec=20
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=kismet-watch-sensor.service

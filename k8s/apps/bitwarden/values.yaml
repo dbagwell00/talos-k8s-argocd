@@ -1,0 +1,164 @@
+general:
+  domain: bw.dlb.im
+  admins: admin@example.com
+  disableUserRegistration: "false"
+  enableCloudCommunication: false
+  volumeAccessMode: ReadWriteOnce
+  ingress:
+    enabled: false
+  tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule
+
+fullnameOverride: bitwarden
+nameOverride: ""
+
+secrets:
+  secretName: bitwarden-secret
+
+sharedStorageClassName: ceph-rbd
+
+component:
+  admin:
+    resources:
+      limits:
+        # No CPU limit (null deletes the chart's 100m default). Since Talos 1.14
+        # (kernel 6.18) the limit throttled admin's bursty .NET GC threads even at
+        # 500m (25% of periods at ~34m average use), so 1 s liveness probes timed
+        # out: 15-25 per 30 min at 100m, still ~2 per 10 min at 500m (#163).
+        # The request (50m) still sets its scheduling share.
+        cpu: null
+        memory: 128Mi
+      requests:
+        cpu: 50m
+        memory: 64Mi
+  api:
+    resources:
+      limits:
+        cpu: 500m
+        memory: 512Mi
+      requests:
+        cpu: 200m
+        memory: 256Mi
+  attachments:
+    resources:
+      limits:
+        cpu: 100m
+        memory: 128Mi
+      requests:
+        cpu: 50m
+        memory: 64Mi
+  events:
+    resources:
+      limits:
+        cpu: 100m
+        memory: 128Mi
+      requests:
+        cpu: 50m
+        memory: 64Mi
+  icons:
+    resources:
+      limits:
+        cpu: 100m
+        memory: 128Mi
+      requests:
+        cpu: 50m
+        memory: 64Mi
+  identity:
+    resources:
+      limits:
+        cpu: 200m
+        memory: 256Mi
+      requests:
+        cpu: 100m
+        memory: 128Mi
+  notifications:
+    resources:
+      limits:
+        cpu: 100m
+        memory: 128Mi
+      requests:
+        cpu: 50m
+        memory: 64Mi
+  scim:
+    enabled: false
+  sso:
+    resources:
+      limits:
+        # 100m starved .NET/IdentityServer startup (79-93% CFS throttled), so the
+        # first /alive took 12-31 s vs the chart's 1 s liveness timeout ->
+        # restart loop (2026-12-03, after the Talos 1.14 reschedule). Request
+        # unchanged; the limit only allows bursting during startup.
+        cpu: 500m
+        memory: 128Mi
+      requests:
+        cpu: 50m
+        memory: 64Mi
+  web:
+    resources:
+      limits:
+        cpu: 300m
+        memory: 256Mi
+      requests:
+        cpu: 100m
+        memory: 128Mi
+
+supportComponents:
+  kubectl:
+    image:
+      name: bitnami/kubectl
+      tag: latest
+
+database:
+  enabled: true
+  podSecurityContext:
+    fsGroup: 10001
+  image:
+    name: mcr.microsoft.com/mssql/server
+    tag: 2022-CU12-ubuntu-22.04
+  resources:
+    limits:
+      cpu: 1000m
+      memory: 2G
+    requests:
+      cpu: 500m
+      memory: 2G
+  volume:
+    backups:
+      accessMode: ReadWriteOnce
+      size: 1Gi
+      storageClass: ceph-rbd
+    data:
+      accessMode: ReadWriteOnce
+      size: 10Gi
+      storageClass: ceph-rbd
+    log:
+      accessMode: ReadWriteOnce
+      size: 10Gi
+      storageClass: ceph-rbd
+
+volume:
+  attachments:
+    size: 1Gi
+    storageClass: ceph-rbd
+  dataprotection:
+    size: 1Gi
+    storageClass: ceph-rbd
+  default-identity:
+    emptyDir: {}
+  default-web:
+    emptyDir: {}
+  identity:
+    accessMode: ReadWriteOnce
+    size: 1Gi
+    storageClass: ceph-rbd
+  licenses:
+    size: 1Gi
+    storageClass: ceph-rbd
+  logs:
+    enabled: false
+  web:
+    accessMode: ReadWriteOnce
+    size: 1Gi
+    storageClass: ceph-rbd
